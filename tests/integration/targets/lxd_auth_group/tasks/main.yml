@@ -1,4 +1,4 @@
-# Goal: lxd_auth_group creates, updates, and deletes authorization groups idempotently, and compares permissions as a set.
+# Goal: lxd_auth_group manages authorization groups idempotently, compares permissions as a set, and takes a permission by fields or by URL.
 ---
 # Copyright (c) 2026, Sean McAvoy
 # GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
@@ -24,6 +24,69 @@
     alias_slash: "t-{{ lxd_run_id }}-ag/web"
     alias_colon: "t-{{ lxd_run_id }}-ag:web"
     alias_base: "/1.0/images/aliases/t-{{ lxd_run_id }}-ag"
+    # AF: permissions by fields. The entities are in a project of their own, not in the default project.
+    af_grp: "t-{{ lxd_run_id }}-grpf"
+    af_grp_url: "{{ lxd_url }}/1.0/auth/groups/t-{{ lxd_run_id }}-grpf"
+    af_prj: "t-{{ lxd_run_id }}-agp"
+    af_obj: "t-{{ lxd_run_id }}-af"
+    # A slash in the alias name and a colon in the volume name: fields take the plain name.
+    af_alias: "t-{{ lxd_run_id }}-af/img"
+    af_vol: "t-{{ lxd_run_id }}-af:vol"
+    af_zone: "t-{{ lxd_run_id }}-af.example.org"
+    af_cert_fp: "{{ af_fp.results[0].stdout | lower | regex_replace('^.*=', '') | replace(':', '') }}"
+    af_trust_fp: "{{ af_fp.results[1].stdout | lower | regex_replace('^.*=', '') | replace(':', '') }}"
+    # The fingerprint of the test image, from the read of AG4.
+    af_image_fp: "{{ ag4_image.json.metadata.target }}"
+    # One permission for each entity type that a standalone server without OVN can hold.
+    af_fields:
+      - {entity_type: "server", entitlement: "viewer"}
+      - {entity_type: "project", name: "{{ af_prj }}", entitlement: "can_view"}
+      - {entity_type: "project", name: "default", entitlement: "can_view"}
+      - {entity_type: "storage_pool", name: "{{ lxd_pool }}", entitlement: "can_edit"}
+      - {entity_type: "group", name: "{{ af_obj }}-tgt", entitlement: "can_view"}
+      - {entity_type: "identity_provider_group", name: "{{ af_obj }}", entitlement: "can_view"}
+      - {entity_type: "image_registry", name: "{{ af_obj }}", entitlement: "can_view"}
+      - {entity_type: "instance", name: "{{ af_obj }}", project: "{{ af_prj }}", entitlement: "operator"}
+      - {entity_type: "profile", name: "{{ af_obj }}", project: "{{ af_prj }}", entitlement: "can_view"}
+      - {entity_type: "network_acl", name: "{{ af_obj }}", project: "{{ af_prj }}", entitlement: "can_view"}
+      - {entity_type: "network_zone", name: "{{ af_zone }}", project: "{{ af_prj }}", entitlement: "can_view"}
+      - {entity_type: "image_alias", name: "{{ af_alias }}", project: "{{ af_prj }}", entitlement: "can_view"}
+      - {entity_type: "image", fingerprint: "{{ af_image_fp | upper }}", project: "{{ af_prj }}", entitlement: "can_view"}
+      - entity_type: "storage_volume"
+        pool: "{{ lxd_pool }}"
+        volume_type: "custom"
+        name: "{{ af_vol }}"
+        project: "{{ af_prj }}"
+        entitlement: "can_view"
+      - {entity_type: "certificate", fingerprint: "{{ af_trust_fp }}", entitlement: "can_view"}
+      - {entity_type: "identity", authentication_method: "tls", identifier: "{{ af_cert_fp }}", entitlement: "can_view"}
+      - {entity_type: "identity", authentication_method: "bearer", identifier: "{{ af_bearer.identity.id }}", entitlement: "can_view"}
+      # The bridge of the server is in the default project: a project without OVN cannot have a network of its own.
+      - {entity_type: "network", name: "lxdbr0", project: "default", entitlement: "can_view"}
+    # The same permissions by URL, written out here and not made from af_fields. The URLs have the form that LXD returns.
+    af_by_url:
+      - {entity_type: "server", url: "/1.0", entitlement: "viewer"}
+      - {entity_type: "project", url: "/1.0/projects/{{ af_prj }}", entitlement: "can_view"}
+      - {entity_type: "project", url: "/1.0/projects/default", entitlement: "can_view"}
+      - {entity_type: "storage_pool", url: "/1.0/storage-pools/{{ lxd_pool }}", entitlement: "can_edit"}
+      - {entity_type: "group", url: "/1.0/auth/groups/{{ af_obj }}-tgt", entitlement: "can_view"}
+      - {entity_type: "identity_provider_group", url: "/1.0/auth/identity-provider-groups/{{ af_obj }}", entitlement: "can_view"}
+      - {entity_type: "image_registry", url: "/1.0/image-registries/{{ af_obj }}", entitlement: "can_view"}
+      - {entity_type: "instance", url: "/1.0/instances/{{ af_obj }}?project={{ af_prj }}", entitlement: "operator"}
+      - {entity_type: "profile", url: "/1.0/profiles/{{ af_obj }}?project={{ af_prj }}", entitlement: "can_view"}
+      - {entity_type: "network_acl", url: "/1.0/network-acls/{{ af_obj }}?project={{ af_prj }}", entitlement: "can_view"}
+      - {entity_type: "network_zone", url: "/1.0/network-zones/{{ af_zone }}?project={{ af_prj }}", entitlement: "can_view"}
+      - {entity_type: "image_alias", url: "/1.0/images/aliases/t-{{ lxd_run_id }}-af%2Fimg?project={{ af_prj }}", entitlement: "can_view"}
+      - {entity_type: "image", url: "/1.0/images/{{ af_image_fp }}?project={{ af_prj }}", entitlement: "can_view"}
+      # LXD returns the colon of a name not encoded.
+      - entity_type: "storage_volume"
+        url: "/1.0/storage-pools/{{ lxd_pool }}/volumes/custom/t-{{ lxd_run_id }}-af:vol?project={{ af_prj }}"
+        entitlement: "can_view"
+      - {entity_type: "certificate", url: "/1.0/certificates/{{ af_trust_fp }}", entitlement: "can_view"}
+      - {entity_type: "identity", url: "/1.0/auth/identities/tls/{{ af_cert_fp }}", entitlement: "can_view"}
+      - {entity_type: "identity", url: "/1.0/auth/identities/bearer/{{ af_bearer.identity.id }}", entitlement: "can_view"}
+      - {entity_type: "network", url: "/1.0/networks/lxdbr0?project=default", entitlement: "can_view"}
+    af_urls: "{{ af_by_url | map(attribute='url') | sort }}"
   block:
     - name: "C1: check mode predicts a create"
       smcavoy.lxd.lxd_auth_group:
@@ -264,6 +327,263 @@
           - ag6_server.json.metadata.permissions | length == 4
           - "(alias_base ~ '%2Fweb?project=default') in (ag6_server.json.metadata.permissions | map(attribute='url') | list)"
           - "(alias_base ~ ':web?project=default') in (ag6_server.json.metadata.permissions | map(attribute='url') | list)"
+    - name: "AF: make a project with its own images, profiles, volumes, networks and zones"
+      smcavoy.lxd.lxd_project:
+        name: "{{ af_prj }}"
+        config:
+          features.images: "true"
+          features.profiles: "true"
+          features.storage.volumes: "true"
+          features.networks: "true"
+          features.networks.zones: "true"
+    - name: "AF: copy the test image into the project"
+      smcavoy.lxd.lxd_image:
+        project: "{{ af_prj }}"
+        fingerprint: "{{ af_image_fp }}"
+        source:
+          project: "default"
+          fingerprint: "{{ af_image_fp }}"
+    - name: "AF: make an image alias with a slash in its name"
+      smcavoy.lxd.lxd_image_alias:
+        name: "{{ af_alias }}"
+        project: "{{ af_prj }}"
+        target: "{{ af_image_fp }}"
+    - name: "AF: make a profile"
+      smcavoy.lxd.lxd_profile:
+        name: "{{ af_obj }}"
+        project: "{{ af_prj }}"
+    - name: "AF: make a network ACL"
+      smcavoy.lxd.lxd_network_acl:
+        name: "{{ af_obj }}"
+        project: "{{ af_prj }}"
+    - name: "AF: make a network zone"
+      smcavoy.lxd.lxd_network_zone:
+        name: "{{ af_zone }}"
+        project: "{{ af_prj }}"
+    - name: "AF: make a custom volume with a colon in its name"
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ lxd_pool }}"
+        name: "{{ af_vol }}"
+        project: "{{ af_prj }}"
+    - name: "AF: make an instance that does not run"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ af_obj }}"
+        project: "{{ af_prj }}"
+        state: "stopped"
+        source:
+          image: "{{ af_image_fp }}"
+        devices:
+          root:
+            type: disk
+            path: /
+            pool: "{{ lxd_pool }}"
+    - name: "AF: make a group, an identity provider group and an image registry for the permissions"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ af_obj }}-tgt"
+    - name: "AF: make an identity provider group"
+      smcavoy.lxd.lxd_auth_identity_provider_group:
+        name: "{{ af_obj }}"
+    - name: "AF: make an image registry"
+      smcavoy.lxd.lxd_image_registry:
+        name: "{{ af_obj }}"
+        config:
+          url: "https://images.example.org"
+    - name: "AF: make a folder for two client certificates"
+      ansible.builtin.tempfile:
+        state: directory
+      register: af_dir
+    - name: "AF: make a certificate for an identity and one for the trust store"
+      ansible.builtin.command:
+        argv: [openssl, req, -x509, -newkey, ec, -pkeyopt, "ec_paramgen_curve:secp384r1", -nodes, -days, "1",
+               -subj, "/CN={{ af_obj }}-{{ item }}", -keyout, "{{ af_dir.path }}/{{ item }}.key", -out, "{{ af_dir.path }}/{{ item }}.crt"]
+      loop: ["user", "trust"]
+      changed_when: true
+    - name: "AF: compute the fingerprints of the certificates"
+      ansible.builtin.command:
+        argv: [openssl, x509, -in, "{{ af_dir.path }}/{{ item }}.crt", -noout, -fingerprint, -sha256]
+      loop: ["user", "trust"]
+      changed_when: false
+      register: af_fp
+    # A TLS identity is not an entity of the type certificate. Only an entry of the trust store is.
+    - name: "AF: add the second certificate to the trust store"
+      smcavoy.lxd.lxd_trust_certificate:
+        certificate: "{{ lookup('ansible.builtin.file', af_dir.path ~ '/trust.crt') }}"
+        name: "{{ af_obj }}-trust"
+        restricted: true
+        projects: [default]
+    - name: "AF: make a TLS identity with the certificate"
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: "tls"
+        name: "{{ af_obj }}"
+        certificate: "{{ lookup('ansible.builtin.file', af_dir.path ~ '/user.crt') }}"
+    - name: "AF: make a bearer identity"
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: "bearer"
+        name: "{{ af_obj }}-b"
+      register: af_bearer
+    - name: "AF1: check mode predicts a group with a permission by fields for each entity type"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ af_grp }}"
+        permissions: "{{ af_fields }}"
+      check_mode: true
+      diff: true
+      register: af1_check
+    - name: "AF1: create the group with the permissions by fields"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ af_grp }}"
+        permissions: "{{ af_fields }}"
+      register: af1_result
+    - name: "AF1: read the server"
+      ansible.builtin.uri:
+        url: "{{ af_grp_url }}"
+        status_code: [200]
+      register: af1_server
+      retries: 3
+      delay: 2
+      until: af1_server is not failed
+    - name: "AF1: LXD holds one permission for each entity, with the URL of the entity"
+      ansible.builtin.assert:
+        that:
+          - af1_check is changed
+          - af1_check.diff.after.permissions | length == af_urls | length
+          - af1_result is changed
+          - af_fields | length == af_by_url | length
+          - af1_server.json.metadata.permissions | map(attribute='url') | sort == af_urls
+          - af1_result.group.permissions | map(attribute='url') | sort == af_urls
+          - af1_result.group.permissions | map('length') | unique == [3]
+          - af1_result.group.permissions | sort(attribute='url') == af1_server.json.metadata.permissions | sort(attribute='url')
+    - name: "AF2: the same permissions by fields again, in both modes"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ af_grp }}"
+        permissions: "{{ af_fields }}"
+        permissions_mode: "{{ item }}"
+      loop: ["exact", "merge"]
+      register: af2_result
+    - name: "AF2: no change"
+      ansible.builtin.assert:
+        that:
+          - af2_result.results[0] is not changed
+          - af2_result.results[1] is not changed
+    - name: "AF3: the same permissions by URL, and the two forms in one list"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ af_grp }}"
+        permissions: "{{ item }}"
+      loop:
+        - "{{ af_by_url }}"
+        - "{{ af_fields + af_by_url }}"
+      loop_control:
+        label: "{{ item | length }} permissions"
+      register: af3_result
+    - name: "AF3: read the server"
+      ansible.builtin.uri:
+        url: "{{ af_grp_url }}"
+        status_code: [200]
+      register: af3_server
+      retries: 3
+      delay: 2
+      until: af3_server is not failed
+    - name: "AF3: no change: a permission by fields and a permission by URL for one entity are one permission"
+      ansible.builtin.assert:
+        that:
+          - af3_result.results[0] is not changed
+          - af3_result.results[1] is not changed
+          - af3_server.json.metadata.permissions | map(attribute='url') | sort == af_urls
+    - name: "AF4: a permission by fields on an instance that does not exist"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ af_grp }}"
+        permissions:
+          - {entity_type: "instance", name: "{{ af_obj }}-none", project: "{{ af_prj }}", entitlement: "can_view"}
+        permissions_mode: "merge"
+      register: af4_result
+      ignore_errors: true
+    - name: "AF5: an entitlement that the entity type does not have"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ af_grp }}"
+        permissions:
+          - {entity_type: "instance", name: "{{ af_obj }}", project: "{{ af_prj }}", entitlement: "can_sing"}
+        permissions_mode: "merge"
+      register: af5_result
+      ignore_errors: true
+    - name: "AF6: a permission on an instance for a new group that cannot view the project"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ af_grp }}-nv"
+        permissions:
+          - {entity_type: "instance", name: "{{ af_obj }}", project: "{{ af_prj }}", entitlement: "can_view"}
+      register: af6_result
+      ignore_errors: true
+    - name: "AF6: read the server"
+      ansible.builtin.uri:
+        url: "{{ af_grp_url }}-nv"
+      register: af6_server
+    - name: "AF7: a permission without the project, in check mode, for a group that does not exist"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ af_grp }}-nv"
+        permissions:
+          - {entity_type: "server", entitlement: "viewer"}
+          - {entity_type: "instance", name: "{{ af_obj }}", entitlement: "can_view"}
+      check_mode: true
+      register: af7_result
+      ignore_errors: true
+    - name: "AF8: a permission with a URL and a field"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ af_grp }}"
+        permissions:
+          - {entity_type: "project", url: "/1.0/projects/{{ af_prj }}", name: "{{ af_prj }}", entitlement: "can_view"}
+      register: af8_result
+      ignore_errors: true
+    - name: "AF9: a field that the entity type does not take"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ af_grp }}"
+        permissions:
+          - {entity_type: "certificate", fingerprint: "{{ af_trust_fp }}", project: "{{ af_prj }}", entitlement: "can_view"}
+      register: af9_result
+      ignore_errors: true
+    - name: "AF10: fields for an entity type that can get no permission"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ af_grp }}"
+        permissions:
+          - {entity_type: "instance_snapshot", name: "snap0", project: "{{ af_prj }}", entitlement: "can_view"}
+      register: af10_result
+      ignore_errors: true
+    - name: "AF11: the same entity type by URL goes to LXD"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ af_grp }}"
+        permissions:
+          - {entity_type: "instance_snapshot", url: "/1.0/instances/{{ af_obj }}/snapshots/snap0?project={{ af_prj }}", entitlement: "can_view"}
+        permissions_mode: "merge"
+      register: af11_result
+      ignore_errors: true
+    - name: "AF11: read the server"
+      ansible.builtin.uri:
+        url: "{{ af_grp_url }}"
+        status_code: [200]
+      register: af11_server
+      retries: 3
+      delay: 2
+      until: af11_server is not failed
+    - name: "AF4 to AF11: each task fails with a clear message, and the group keeps its permissions"
+      ansible.builtin.assert:
+        that:
+          - af4_result is failed
+          - '"Could not resolve permission URLs" in af4_result.msg'
+          - af5_result is failed
+          - '"can_sing" in af5_result.msg'
+          - '"not valid for entity type" in af5_result.msg'
+          - af6_result is failed
+          - '"cannot be viewed by the group" in af6_result.msg'
+          - '"The group also needs a permission that lets it view the project of the entity" in af6_result.msg'
+          - af6_server.status == 404
+          - af7_result is failed
+          - '"permissions[1]: entity type instance needs project. It takes: name, project." == af7_result.msg'
+          - af8_result is failed
+          - '"permissions[0]: entity type project has url and name. Give url or the fields, not both." == af8_result.msg'
+          - af9_result is failed
+          - '"permissions[0]: entity type certificate does not take project. It takes: fingerprint." == af9_result.msg'
+          - af10_result is failed
+          - '"LXD grants no permission on an entity of this type" in af10_result.msg'
+          - af11_result is failed
+          - '"No entitlements can be granted against entities of type" in af11_result.msg'
+          - af11_server.json.metadata.permissions | map(attribute='url') | sort == af_urls
     - name: "C10: check mode predicts a delete"
       smcavoy.lxd.lxd_auth_group:
         name: "{{ grp }}"
@@ -316,3 +636,55 @@
         - "{{ alias_slash }}"
         - "{{ alias_colon }}"
       failed_when: false
+    - name: Remove the groups of the permissions by fields
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ item }}"
+        state: "absent"
+      loop:
+        - "{{ af_grp }}"
+        - "{{ af_grp }}-nv"
+        - "{{ af_obj }}-tgt"
+      failed_when: false
+    - name: Remove the instance
+      smcavoy.lxd.lxd_instance:
+        name: "{{ af_obj }}"
+        project: "{{ af_prj }}"
+        state: "absent"
+        force: true
+      failed_when: false
+    - name: Remove the project and what it holds
+      smcavoy.lxd.lxd_project:
+        name: "{{ af_prj }}"
+        state: "absent"
+        force_delete: true
+      failed_when: false
+    - name: Remove the identities
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: "{{ item.method }}"
+        name: "{{ item.name }}"
+        state: "absent"
+      loop:
+        - {method: "tls", name: "{{ af_obj }}"}
+        - {method: "bearer", name: "{{ af_obj }}-b"}
+      failed_when: false
+    - name: Remove the certificate from the trust store
+      smcavoy.lxd.lxd_trust_certificate:
+        certificate: "{{ lookup('ansible.builtin.file', af_dir.path ~ '/trust.crt') }}"
+        state: absent
+      when: af_fp is defined
+      failed_when: false
+    - name: Remove the identity provider group
+      smcavoy.lxd.lxd_auth_identity_provider_group:
+        name: "{{ af_obj }}"
+        state: "absent"
+      failed_when: false
+    - name: Remove the image registry
+      smcavoy.lxd.lxd_image_registry:
+        name: "{{ af_obj }}"
+        state: "absent"
+      failed_when: false
+    - name: Remove the certificate files
+      ansible.builtin.file:
+        path: "{{ af_dir.path }}"
+        state: absent
+      when: af_dir.path is defined

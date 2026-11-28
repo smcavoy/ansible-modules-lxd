@@ -6,7 +6,10 @@ bugfixes:
     than at the start, ``limits.memory`` with huge pages, no free PCIe port) and for a device that cannot hot-plug, also
     in a container (for example an ``ipvlan`` NIC). Without ``allow_restart``, the failure message names the key or the
     device and now ends with the error of LXD.
+breaking_changes:
   - >-
-    lxd_instance_device - ``allow_restart`` restarted the instance for each error of LXD with the word ``running``,
-    ``live`` or ``hotplug`` in it, also for an error that a restart cannot cure. It now uses the same list of errors as
-    lxd_instance.
+    lxd_instance_device - a fix that can fail a task. Before: with ``allow_restart``, the module restarted the instance
+    for each error of LXD with the word ``running``, ``live`` or ``hotplug`` in it, also for an error that a restart
+    cannot cure. Now: it restarts the instance only for the errors that lxd_instance knows as "needs a restart", and
+    fails with the error of LXD for each other error. Change the task: correct what the error of LXD names. If the
+    change does need a stopped instance, stop the instance in a task before and start it after.

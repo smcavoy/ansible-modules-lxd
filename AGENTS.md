@@ -62,6 +62,40 @@ change.
 - Every fix ships with a test that fails on the old code. Run the new test against the old code to prove it.
 - Check an LXD behaviour on a live server before you code around it (a curl or a short playbook).
 - A user-visible change gets a changelog fragment.
+- The changelog of a release:
+  - Each release has an entry in `CHANGELOG.md` (made by `antsibull-changelog release` from the fragments). No
+    release without it.
+  - Each release has a section "Breaking Changes / Porting Guide". `antsibull-changelog` leaves out a section with
+    no entry. So when no fragment of the release has `breaking_changes`, add the fragment
+    `changelogs/fragments/<version>-no-breaking-changes.yml` with the one entry `None.` before
+    `antsibull-changelog release`:
+
+    ```yaml
+    ---
+    breaking_changes:
+      - None.
+    ```
+
+    Check the section in `CHANGELOG.md` before the release commit. The rule starts with 0.3.0; the entries of the
+    older releases stay as they are.
+  - What a breaking change is: a change of the name of a field (an option or a return key), of the type of a field,
+    or of what a field does or means. The test: a playbook that runs today behaves in another way with the new
+    version (it warns, fails or gives an error where it did not). A fix can be a breaking change by this test. Its
+    entry says what passed before, what happens now, and what the task writer changes.
+  - Each breaking change explains the migration: the old name and the new name with an arrow (for example
+    "return key `auth_group` -> `group`"), and what a task must change. A renamed option that keeps the old name as
+    an alias is a minor change; its entry shows old name -> new name too, and says that no task must change.
+  - `ci/check_interface.py` runs in the fast checks. It compares the options and the return values of each module
+    with the last release tag (name, type, elements, required, choices, default, aliases; return key and type; a
+    module that is gone). Each change that can break a task needs a `breaking_changes` entry that starts with the
+    module name and ` - ` and holds the name of the option or of the return key in double backquotes. An option
+    with a new name that keeps the old name as an alias is no finding, and no addition is. The limit: the check
+    finds a change of the interface only. It does not find a change of behaviour (for example a value that a module
+    now refuses). A person must find those with the test above. On GitHub Actions `ci/run-fast.sh` fetches the tags
+    and a missing tag fails; in another tree with no release tag the check prints that it is skipped.
+- A release needs a full CI run that passed: the fast checks on GitHub and the full integration run on the LXD
+  sandboxes, both green on the exact tree of the commit that gets the tag. A run on an earlier tree does not count:
+  after a rebase or any later commit, run both again.
 - Each new `ansible.builtin.uri` read in an integration target gets `retries: 3`, `delay: 2` and
   `until: <var> is not failed`: a busy test server can reset a connection. An assert must be able to fail: no
   `when` that can skip it.
@@ -168,6 +202,18 @@ Found on 2026-11-28, on LXD 6.10.2.
   volume, network zone) answers HTTP 500, so LXD refuses such a URL in the form in which it returns it.
   `lxd_auth_group` compares and sends each path segment as `quote(unquote(segment), safe="")`. A raw `/` in a
   name cannot work: write `%2F`.
+- More on permissions of an auth group. 20 entity types can get a permission; 9 cannot (`container`,
+  `instance_backup`, `instance_snapshot`, `cluster_member`, `cluster_group`, `storage_volume_backup`,
+  `storage_volume_snapshot`, `operation`, `warning`). `lxd_auth_group` has one table of the 20 types
+  (`ENTITY_FORMS`); a new type of LXD needs a row there, and works with `url` until then. The view of a project
+  comes from `can_view`, `viewer`, `operator`, `can_edit` or `can_delete` on the project, or `admin`,
+  `viewer`, `can_view_projects` or `project_manager` on the server; `can_view_instances` and
+  `can_create_instances` on the project do not give it. The refusal has two texts: "the entity cannot be viewed by
+  the group" for one permission, "Members of the group cannot view" for more than one. LXD does not find a
+  fingerprint in upper case. An identity that the auth API made is an `identity` entity; a certificate of the trust
+  store is a `certificate` entity; the wrong type answers "Failed finding entity ID". A volume on a member-local
+  pool of a cluster needs `target` in the URL, and LXD returns the query as `project=...&target=...`. A placement
+  group needs a cluster.
 - Names: an image alias accepts `/`, `:`, `@`, `+`, `=` and a space. A profile accepts all but `/`. A project, a
   storage pool and a custom volume accept `:`, `@`, `+` and `=`. A bridge network and an instance accept none.
 - With an option and its alias in one task, ansible-core 2.19 uses the value of the alias and warns "Both option

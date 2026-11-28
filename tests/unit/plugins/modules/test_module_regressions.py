@@ -368,14 +368,18 @@ AUTH_GROUP_NAME_URLS = [
 
 @pytest.mark.parametrize(("url", "other", "stored"), AUTH_GROUP_NAME_URLS)
 def test_auth_group_url_with_a_reserved_character_in_a_name(lxd, run, url, other, stored):
+    # LXD grants a permission on an entity of a project only to a group that can view that project.
+    project = "web" if "project=web" in url else "default"
+    view = dict(AUTH_GROUP_PROJECT_VIEW, url=f"/1.0/projects/{project}")
+
     def wanted(text):
-        return [AUTH_GROUP_PROJECT_VIEW, {"entity_type": "image_alias", "url": text, "entitlement": "can_view"}]
+        return [view, {"entity_type": "image_alias", "url": text, "entitlement": "can_view"}]
 
     result = run(lxd_auth_group, {"name": "ops", "permissions": wanted(url)})
     assert result.get("failed") is not True, result
     assert result["changed"] is True
     # The return value is what LXD stores.
-    assert [item["url"] for item in result["group"]["permissions"]] == [stored, "/1.0/projects/default"]
+    assert [item["url"] for item in result["group"]["permissions"]] == [stored, view["url"]]
     del lxd.requests[:]
     for text in (url, other, stored):
         for mode in ("exact", "merge"):
@@ -383,7 +387,7 @@ def test_auth_group_url_with_a_reserved_character_in_a_name(lxd, run, url, other
             assert result.get("failed") is not True, (text, mode, result)
             assert result["changed"] is False, (text, mode, result)
     assert lxd.writes() == []
-    assert [item["url"] for item in result["group"]["permissions"]] == [stored, "/1.0/projects/default"]
+    assert [item["url"] for item in result["group"]["permissions"]] == [stored, view["url"]]
 
 
 def test_auth_group_sends_a_stored_url_back_in_the_form_that_lxd_accepts(lxd, run):

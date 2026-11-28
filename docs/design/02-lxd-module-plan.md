@@ -447,7 +447,7 @@ Cluster: "yes" means that the module needs a cluster test. See the testing frame
 
 | Module | API | Notes | Priority | Cluster | Terraform |
 |---|---|---|---|---|---|
-| `lxd_auth_group` | `/1.0/auth/groups` | `permissions` list of entity type, URL, entitlement. Compare as a set. | P1 | no | `lxd_auth_group` |
+| `lxd_auth_group` | `/1.0/auth/groups` | `permissions` list of entity type, entitlement, and the URL or the fields of the entity (name, project, ...). Compare as a set. | P1 | no | `lxd_auth_group` |
 | `lxd_auth_identity` | `/1.0/auth/identities/{tls,bearer,oidc}` | `authentication_method`, `groups`. TLS from a certificate or a pending token. | P1 | no | `lxd_auth_identity` |
 | `lxd_auth_identity_token` | `POST .../bearer/{id}/token` | Issues a bearer token. Action module. `no_log` result. | P2 | no | `lxd_auth_identity_token` |
 | `lxd_auth_identity_provider_group` | `/1.0/auth/identity-provider-groups` | Map IdP groups to LXD groups. | P2 | no | `lxd_auth_identity_provider_group` |

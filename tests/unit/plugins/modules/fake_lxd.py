@@ -40,6 +40,23 @@ BTRFS_UUID = "e7de7644-84f2-479d-aa31-8f61404f9eb2"
 END_CERT = "-----END CERTIFICATE-----"
 # The characters that LXD 6.10.2 does not percent-encode in a name of an entity URL that it returns (the Go path segment form).
 ENTITY_URL_SAFE = "$&+=:@"
+# The entity types of a permission whose entity is in a project. LXD 6.10.2 grants such a permission only when the group can
+# view the project.
+SERVER_VIEWS_PROJECTS = ("admin", "viewer", "can_view_projects", "project_manager")
+PROJECT_VIEWS_PROJECT = ("can_view", "viewer", "operator", "can_edit", "can_delete")
+PROJECT_ENTITY_TYPES = (
+    "instance",
+    "profile",
+    "network",
+    "network_acl",
+    "network_zone",
+    "image",
+    "image_alias",
+    "placement_group",
+    "replicator",
+    "storage_bucket",
+    "storage_volume",
+)
 
 
 def pem_fingerprint(pem: str) -> str:
@@ -558,6 +575,40 @@ class FakeLXD:
                 )
             if any(char.isspace() for char in path):
                 return self.error(500, "Failed checking contextual permission: invalid TupleKey.Object: value does not match regex pattern")
+        return self.refuse_hidden_projects((body or {}).get("permissions") or [])
+
+    def refuse_hidden_projects(self, permissions: list[dict[str, t.Any]]) -> LXDResponse | None:
+        """Refuse a permission on an entity of a project that the group cannot view, with the texts of LXD 6.10.2 (lxd/auth_groups.go).
+
+        Read from a live server: C(admin), C(viewer), C(can_view_projects) and C(project_manager) on the server give the view of every
+        project. C(can_view), C(viewer), C(operator), C(can_edit) and C(can_delete) on a project give the view of that project.
+        C(can_create_instances), C(can_view_events), C(can_view_instances) and C(image_manager) do not. The fake takes every other
+        entitlement as one that gives no view.
+        """
+        if any(item["entity_type"] == "server" and item["entitlement"] in SERVER_VIEWS_PROJECTS for item in permissions):
+            return None
+        visible = {
+            unquote(urlsplit(item["url"]).path.rsplit("/", 1)[1])
+            for item in permissions
+            if item["entity_type"] == "project" and item["entitlement"] in PROJECT_VIEWS_PROJECT
+        }
+        hidden: dict[str, list[dict[str, t.Any]]] = {}
+        for item in permissions:
+            project = (parse_qs(urlsplit(item["url"]).query).get("project") or ["default"])[0]
+            if item["entity_type"] in PROJECT_ENTITY_TYPES and project not in visible:
+                hidden.setdefault(project, []).append(item)
+        for project, items in hidden.items():
+            if len(items) > 1:
+                return self.error(400, f'Members of the group cannot view "/1.0/projects/{project}", but {len(items)} permissions reference this entity')
+            item = items[0]
+            url = f"/1.0/projects/{project}"
+            if item["entitlement"] != "can_view":
+                # LXD also checks the view of the entity, and names the entity or the project. The fake names the entity.
+                url = f"{urlsplit(item['url']).path}?project={project}"
+            text = (
+                f'Entitlement "{item["entitlement"]}" on entity type "{item["entity_type"]}" references "{url}", but the entity cannot be viewed by the group'
+            )
+            return self.error(400, text)
         return None
 
     @staticmethod
