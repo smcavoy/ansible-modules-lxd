@@ -202,6 +202,18 @@ Found on 2026-11-28, on LXD 6.10.2.
   volume, network zone) answers HTTP 500, so LXD refuses such a URL in the form in which it returns it.
   `lxd_auth_group` compares and sends each path segment as `quote(unquote(segment), safe="")`. A raw `/` in a
   name cannot work: write `%2F`.
+- More on permissions of an auth group. 20 entity types can get a permission; 9 cannot (`container`,
+  `instance_backup`, `instance_snapshot`, `cluster_member`, `cluster_group`, `storage_volume_backup`,
+  `storage_volume_snapshot`, `operation`, `warning`). `lxd_auth_group` has one table of the 20 types
+  (`ENTITY_FORMS`); a new type of LXD needs a row there, and works with `url` until then. The view of a project
+  comes from `can_view`, `viewer`, `operator`, `can_edit` or `can_delete` on the project, or `admin`,
+  `viewer`, `can_view_projects` or `project_manager` on the server; `can_view_instances` and
+  `can_create_instances` on the project do not give it. The refusal has two texts: "the entity cannot be viewed by
+  the group" for one permission, "Members of the group cannot view" for more than one. LXD does not find a
+  fingerprint in upper case. An identity that the auth API made is an `identity` entity; a certificate of the trust
+  store is a `certificate` entity; the wrong type answers "Failed finding entity ID". A volume on a member-local
+  pool of a cluster needs `target` in the URL, and LXD returns the query as `project=...&target=...`. A placement
+  group needs a cluster.
 - Names: an image alias accepts `/`, `:`, `@`, `+`, `=` and a space. A profile accepts all but `/`. A project, a
   storage pool and a custom volume accept `:`, `@`, `+` and `=`. A bridge network and an instance accept none.
 - With an option and its alias in one task, ansible-core 2.19 uses the value of the alias and warns "Both option
