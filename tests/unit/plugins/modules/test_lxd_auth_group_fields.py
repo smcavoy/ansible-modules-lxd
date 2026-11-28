@@ -242,6 +242,18 @@ def test_a_volume_with_a_target(lxd, run):
     assert run(lxd_auth_group, {"name": "ops", "permissions": [WEB_VIEW, dict(volume, target="")]}, check_mode=True)["changed"] is True
 
 
+def test_a_bucket_takes_no_target(lxd, run):
+    # LXD 6.10.2 has buckets only on a cephobject pool, and it writes each bucket without a member (lxd/db/storage_buckets.go,
+    # CreateStoragePoolBucket). So the URL of a bucket never has a target: LXD finds no bucket for a URL with one.
+    assert lxd_auth_group.ENTITY_FORMS["storage_bucket"].optional == ()
+    bucket = perm("storage_bucket", pool="fast", name="logs", project="web", target="m1")
+    result = run(lxd_auth_group, {"name": "ops", "permissions": [WEB_VIEW, bucket]})
+    assert_refused(lxd, result, "permissions[1]: entity type storage_bucket does not take target. It takes: pool, name, project.")
+    # Only the three volume types of LXD need a location (requiresLocation in shared/entity/type.go), and of these only
+    # storage_volume can get a permission. So storage_volume is the one row of the table with target.
+    assert [entity_type for entity_type, form in lxd_auth_group.ENTITY_FORMS.items() if "target" in form.optional] == ["storage_volume"]
+
+
 @pytest.mark.parametrize(("option", "value"), [("volume_type", "block"), ("authentication_method", "password")])
 def test_a_value_outside_the_choices_fails(lxd, run, option, value):
     result = run(lxd_auth_group, {"name": "ops", "permissions": [perm("server", **{option: value})]})
