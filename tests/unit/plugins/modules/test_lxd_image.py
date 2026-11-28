@@ -129,6 +129,121 @@ def test_alias_of_another_image_fails(lxd, run, tarball, tmp_path):
     assert "alias taken already points to image" in result["msg"]
 
 
+@pytest.fixture
+def split(tmp_path):
+    meta = tmp_path / "meta.tar.xz"
+    rootfs = tmp_path / "rootfs.squashfs"
+    meta.write_bytes(b"M" * 1000)
+    rootfs.write_bytes(b"R" * 3000)
+    # LXD names a split image by the SHA-256 of the metadata file followed by the root file system file.
+    return {"metadata_path": str(meta), "rootfs_path": str(rootfs)}, hashlib.sha256(b"M" * 1000 + b"R" * 3000).hexdigest()
+
+
+@pytest.fixture
+def taken(lxd, run, tmp_path):
+    """Another image that holds the alias "a-taken"."""
+    other = tmp_path / "other.tar.gz"
+    other.write_bytes(b"other image")
+    run(lxd_image, {"aliases": [{"name": "a-taken"}], "source": {"path": str(other)}})
+    return alias_target(lxd, "a-taken")
+
+
+@pytest.mark.parametrize("form", ["unified", "split"])
+def test_upload_converges_after_a_failed_alias(server, run, tarball, split, taken, form):
+    """The run after a failed alias step finds the uploaded image by the fingerprint of its files. It does not upload again."""
+    if form == "unified":
+        source, fingerprint = {"path": str(tarball)}, hashlib.sha256(tarball.read_bytes()).hexdigest()
+    else:
+        source, fingerprint = split
+    # The module makes the aliases in the order of their names, so the alias of the other image fails first.
+    args = {"aliases": [{"name": "web"}, {"name": "a-taken"}], "source": source, "properties": {"os": "Alpine"}}
+
+    result = run(lxd_image, args)
+    assert result.get("failed") is True, result
+    assert f"alias a-taken already points to image {taken}" in result["msg"]
+    # The image is there, without the aliases of the task.
+    assert server.get(f"/1.0/images/{fingerprint}") is not None
+    assert alias_target(server, "web") is None
+    assert len(server.image_uploads) == 2
+
+    # The conflict is still there: the run fails in the same way, and uploads nothing.
+    result = run(lxd_image, args)
+    assert result.get("failed") is True, result
+    assert f"alias a-taken already points to image {taken}" in result["msg"]
+    assert len(server.image_uploads) == 2
+
+    # Check mode predicts the missing steps on the image that is there.
+    server.objects.pop(server.key("/1.0/images/aliases/a-taken", None))
+    del server.requests[:]
+    result = run(lxd_image, args, check_mode=True, diff=True)
+    assert result["changed"] is True, result
+    assert result["image"]["fingerprint"] == fingerprint
+    assert result["diff"]["before"]["aliases"] == []
+    assert server.writes() == []
+
+    result = run(lxd_image, args)
+    assert result.get("failed") is not True, result
+    assert result["changed"] is True
+    assert result["image"]["fingerprint"] == fingerprint
+    assert len(server.image_uploads) == 2
+    assert alias_target(server, "web") == fingerprint
+    assert alias_target(server, "a-taken") == fingerprint
+    assert server.get(f"/1.0/images/{fingerprint}")["properties"] == {"os": "Alpine"}
+
+    del server.requests[:]
+    result = run(lxd_image, args)
+    assert result["changed"] is False, result
+    assert server.writes() == []
+
+
+def test_upload_converges_after_a_connection_break_in_the_alias_step(lxd, run, tarball):
+    fingerprint = hashlib.sha256(tarball.read_bytes()).hexdigest()
+    args = {"aliases": [{"name": "alpine"}], "source": {"path": str(tarball)}}
+    lxd.break_connection("POST", "/1.0/images/aliases")
+    result = run(lxd_image, args)
+    assert result.get("failed") is True, result
+    assert "LXD can have applied the change" in result["msg"]
+    assert lxd.get(f"/1.0/images/{fingerprint}") is not None
+    assert alias_target(lxd, "alpine") is None
+
+    result = run(lxd_image, args)
+    assert result.get("failed") is not True, result
+    assert result["changed"] is True
+    assert len(lxd.image_uploads) == 1
+    assert alias_target(lxd, "alpine") == fingerprint
+
+
+def test_upload_takes_the_image_that_another_task_uploaded(lxd, run, tarball):
+    """The same file under a new alias: LXD refuses a second upload, so the module gives the alias to the image that is there."""
+    fingerprint = hashlib.sha256(tarball.read_bytes()).hexdigest()
+    run(lxd_image, {"aliases": [{"name": "first"}], "source": {"path": str(tarball)}})
+    result = run(lxd_image, {"aliases": [{"name": "second"}], "source": {"path": str(tarball)}})
+    assert result.get("failed") is not True, result
+    assert result["changed"] is True
+    assert len(lxd.image_uploads) == 1
+    assert alias_target(lxd, "first") == alias_target(lxd, "second") == fingerprint
+
+
+def test_upload_of_a_cached_image_warns(lxd, run, tarball):
+    """LXD refuses the upload of an image that it holds as a cached image too. The module uses it, and says that LXD can remove it."""
+    fingerprint = hashlib.sha256(tarball.read_bytes()).hexdigest()
+    lxd.add(f"/1.0/images/{fingerprint}", {"fingerprint": fingerprint, "type": "container", "cached": True, "properties": {}, "profiles": ["default"]})
+    result = run(lxd_image, {"aliases": [{"name": "alpine"}], "source": {"path": str(tarball)}})
+    assert result.get("failed") is not True, result
+    assert result["changed"] is True
+    assert lxd.image_uploads == []
+    assert alias_target(lxd, "alpine") == fingerprint
+    assert any("cached image" in str(w) and "images.remote_cache_expiry" in str(w) for w in result.get("warnings", [])), result
+
+
+def test_check_mode_does_not_need_the_source_file(lxd, run):
+    """An earlier task of the play can be the one that makes the file, so check mode predicts an upload without it."""
+    result = run(lxd_image, {"aliases": [{"name": "a"}], "source": {"path": "/no/such/file"}}, check_mode=True)
+    assert result.get("failed") is not True, result
+    assert result["changed"] is True
+    assert result["image"]["fingerprint"] == "unknown"
+
+
 def test_delete_by_alias(server, run, tarball):
     run(lxd_image, {"aliases": [{"name": "alpine"}], "source": {"path": str(tarball)}})
     fingerprint = alias_target(server, "alpine")

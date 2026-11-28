@@ -1,0 +1,9 @@
+---
+bugfixes:
+  - >-
+    lxd_image - a task with a file source (``source.path``, or ``source.metadata_path`` and ``source.rootfs_path``) now
+    finishes an image that an earlier run uploaded and then left without its aliases, for example when an alias of
+    the task pointed to another image or the connection broke. Before, the next run uploaded the files again and LXD
+    refused them ("Image with same fingerprint already exists"). The module now looks for the image by the SHA-256
+    fingerprint of the files before it uploads them, and only sets the missing settings and aliases. When that image
+    is a cached image of LXD, the module uses it and warns.

@@ -72,6 +72,8 @@ class FakeLXD:
         self.member_actions: list[dict[str, t.Any]] = []
         # The image uploads: (Content-Type, body).
         self.image_uploads: list[tuple[str, bytes]] = []
+        # The connection breaks that a test asks for with break_connection().
+        self.breaks: list[dict[str, t.Any]] = []
         # A cluster: the member-specific keys of each entity, for example {"network-bridge": {"bgp.ipv4.nexthop"}},
         # and the values of those keys: object key -> member -> config.
         self.local_keys: dict[str, set[str]] = {}
@@ -118,6 +120,14 @@ class FakeLXD:
     def get(self, path: str, project: str | None = None) -> dict[str, t.Any] | None:
         return self.objects.get(self.key(path, project))
 
+    def break_connection(self, method: str, path: str, times: int = 1, then: t.Callable[[], None] | None = None) -> None:
+        """Break the connection on the next O(times) requests of O(method) whose path starts with O(path).
+
+        The server does not apply such a request, and the client gets a connection reset instead of an answer.
+        O(then) runs at each break, for example to forget the operations as a restart of LXD does.
+        """
+        self.breaks.append({"method": method, "path": path, "times": times, "then": then})
+
     def writes(self) -> list[tuple[str, str, t.Any]]:
         """Return the requests that change something."""
         return [r for r in self.requests if r[0] not in ("GET", "HEAD")]
@@ -155,6 +165,12 @@ class FakeLXD:
         is_json = (headers or {}).get("Content-Type", "").startswith("application/json")
         body = json.loads(data) if is_json and isinstance(data, (bytes, bytearray)) and data else None
         self.requests.append((method, target, body))
+        for item in self.breaks:
+            if item["times"] > 0 and method == item["method"] and path.startswith(item["path"]):
+                item["times"] -= 1
+                if item["then"] is not None:
+                    item["then"]()
+                raise ConnectionResetError(104, "Connection reset by peer")
         if path == "/":
             return self.sync(["/1.0"])
         if path == "/1.0":
@@ -664,8 +680,10 @@ class FakeLXD:
     def create_image(self, project: str | None, body: t.Any, data: t.Any, headers: dict[str, str]) -> LXDResponse:
         """Create an image from an upload (a file or multipart) or from a JSON source.
 
-        The fingerprint is the SHA-256 of the upload, or of the JSON source. O(image_uploads) records
-        the Content-Type and the bytes of each upload.
+        The fingerprint is the SHA-256 of the uploaded file, or of the JSON source. For a split image it is the SHA-256
+        of the metadata file followed by the root file system file, as in LXD. O(image_uploads) records the
+        Content-Type and the bytes of each upload. As LXD does, the server refuses the upload of an image that the
+        project already has.
         """
         if body is not None:
             fingerprint = hashlib.sha256(json.dumps(body["source"], sort_keys=True).encode()).hexdigest()
@@ -673,8 +691,10 @@ class FakeLXD:
         else:
             content = data.read() if hasattr(data, "read") else bytes(data or b"")
             self.image_uploads.append((headers.get("Content-Type", ""), content))
-            fingerprint = hashlib.sha256(content).hexdigest()
+            fingerprint = hashlib.sha256(self.upload_files(headers.get("Content-Type", ""), content)).hexdigest()
             public = headers.get("X-LXD-public") == "true"
+            if self.get(f"/1.0/images/{fingerprint}", project) is not None:
+                return self.error(409, "Image with same fingerprint already exists")
         path = f"/1.0/images/{fingerprint}"
         if self.get(path, project) is None:
             image = {
@@ -688,6 +708,18 @@ class FakeLXD:
             }
             self.add(path, image, project)
         return self.done({"fingerprint": fingerprint})
+
+    @staticmethod
+    def upload_files(content_type: str, content: bytes) -> bytes:
+        """Return the bytes of the files of an image upload, one after the other, without the multipart frame."""
+        if not content_type.startswith("multipart/form-data"):
+            return content
+        boundary = b"--" + content_type.split("boundary=", 1)[1].encode()
+        files = b""
+        for part in content.split(boundary)[1:-1]:
+            # A part is: CRLF, the headers, an empty line, the file, CRLF.
+            files += part.split(b"\r\n\r\n", 1)[1][:-2]
+        return files
 
     def image(self, path: str, project: str | None) -> LXDResponse:
         """Answer GET of an image, with its aliases from the alias objects, as LXD does."""
