@@ -163,6 +163,40 @@
           - c5_server.json.metadata.projects == []
           - c5_server.json.metadata.certificate | trim == new_cert | trim
 
+    - name: "TC1: check mode with another type on the entry"
+      smcavoy.lxd.lxd_trust_certificate:
+        fingerprint: "{{ c2_result.certificate.fingerprint }}"
+        name: "t-{{ lxd_run_id }}-renamed"
+        type: metrics
+      check_mode: true
+      register: tc1_check
+
+    - name: "TC1: another type on the entry"
+      smcavoy.lxd.lxd_trust_certificate:
+        fingerprint: "{{ c2_result.certificate.fingerprint }}"
+        name: "t-{{ lxd_run_id }}-renamed"
+        type: metrics
+      register: tc1_result
+
+    - name: "TC1: read the entry from the server"
+      ansible.builtin.uri:
+        url: "{{ cert_url }}"
+        status_code: 200
+      register: tc1_server
+      retries: 3
+      delay: 2
+      until: tc1_server is not failed
+
+    - name: "TC1: the module warns, changes nothing, and the entry keeps its type"
+      ansible.builtin.assert:
+        that:
+          - tc1_check is not changed
+          - tc1_check.warnings | default([]) | select('search', 'type applies only on create') | list | length == 1
+          - tc1_result is not changed
+          - tc1_result.warnings | default([]) | select('search', 'type applies only on create') | list | length == 1
+          - tc1_result.certificate.type == 'client'
+          - tc1_server.json.metadata.type == 'client'
+
     - name: "C9: remove the certificate that the task connects with"
       smcavoy.lxd.lxd_trust_certificate:
         certificate: "{{ lookup('ansible.builtin.file', lxd_client_cert) }}"

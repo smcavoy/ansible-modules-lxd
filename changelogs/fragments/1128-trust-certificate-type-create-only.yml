@@ -1,0 +1,6 @@
+---
+bugfixes:
+  - >-
+    lxd_trust_certificate - another ``type`` on an entry that exists no longer predicts a change that LXD then refuses
+    with ``The certificate type cannot be changed``. The module uses ``type`` only when it adds the entry. On an
+    existing entry it warns, keeps the type, and still applies the other options of the task.

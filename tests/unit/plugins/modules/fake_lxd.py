@@ -338,6 +338,9 @@ class FakeLXD:
         if headers.get("If-Match") and headers["If-Match"] != self.etag(entry):
             return self.error(412, "Precondition Failed")
         defaults = {"name": "", "type": "client", "restricted": False, "projects": []}
+        if (method == "PUT" or "type" in body) and body.get("type", "client") != entry["type"]:
+            # Seen live on LXD 6.10.2, for PUT and PATCH, from client to metrics and back.
+            return self.error(403, "The certificate type cannot be changed")
         for key, default in defaults.items():
             if key in body or method == "PUT":
                 entry[key] = copy.deepcopy(body.get(key, default))

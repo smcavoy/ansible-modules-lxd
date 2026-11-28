@@ -88,9 +88,9 @@ def test_trust_certificate_life_cycle(server, run):
     assert server.writes() == []
 
     # An update by the start of the fingerprint, without the certificate and without a name: the name stays.
-    result = run(lxd_trust_certificate, {"fingerprint": FP[:12].upper(), "type": "metrics"}, diff=True)
+    result = run(lxd_trust_certificate, {"fingerprint": FP[:12].upper()}, diff=True)
     assert result["changed"] is True, result
-    after = {"name": "ci", "type": "metrics", "restricted": False, "projects": []}
+    after = {"name": "ci", "type": "client", "restricted": False, "projects": []}
     assert server.writes() == [("PUT", ENTRY, dict(after, certificate=CERT + "\n"))]
     assert result["diff"] == {"before": wanted, "after": after}
     assert {key: result["certificate"][key] for key in after} == after
