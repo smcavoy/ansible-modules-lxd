@@ -13,6 +13,7 @@ import hashlib
 import json
 
 import pytest
+import yaml  # type: ignore[import-untyped]
 
 from ansible_collections.smcavoy.lxd.plugins.modules import (
     lxd_auth_group,
@@ -211,6 +212,28 @@ def test_device_change_restarts_an_instance_in_each_run_status(web, run, status)
     assert web.get("/1.0/instances/web")["status"] == "Running"
 
 
+def test_device_returns_the_instance_name_as_instance_name(web, run):
+    # Before: the key was instance, which is the instance object (a dictionary) in lxd_instance and lxd_instance_rebuild.
+    web.get("/1.0/instances/web")["status"] = "Stopped"
+    args = {"instance": "web", "name": "data", "properties": {"type": "disk", "path": "/data", "source": "/srv/data"}}
+    absent = {"instance": "web", "name": "data", "state": "absent"}
+    results = [
+        run(lxd_instance_device, absent),
+        run(lxd_instance_device, args, check_mode=True),
+        run(lxd_instance_device, args),
+        run(lxd_instance_device, args),
+        run(lxd_instance_device, absent, check_mode=True),
+        run(lxd_instance_device, absent),
+    ]
+    assert [result.get("changed") for result in results] == [False, True, True, False, True, True], results
+    for result in results:
+        assert result["instance_name"] == "web", result
+        assert "instance" not in result, result
+    returns = yaml.safe_load(lxd_instance_device.RETURN)
+    assert "instance" not in returns
+    assert returns["instance_name"]["type"] == "str" and returns["instance_name"]["returned"] == "always"
+
+
 # ----------------------------------------------------------------------
 # Secrets in results and diffs
 
@@ -322,10 +345,95 @@ def test_auth_group_url_without_the_default_project_is_idempotent(lxd, run):
         result = run(lxd_auth_group, {"name": "ops", "permissions": wanted, "permissions_mode": mode})
         assert result["changed"] is False, (mode, result)
     assert lxd.writes() == []
-    assert result["auth_group"]["permissions"] == stored
+    assert result["group"]["permissions"] == stored
+    assert "auth_group" not in result
     # Another project is still a difference.
     other = [dict(wanted[1], url="/1.0/instances/c1?project=web")]
     assert run(lxd_auth_group, {"name": "ops", "permissions": other, "permissions_mode": "merge"}, check_mode=True)["changed"] is True
+
+
+# LXD 6.10.2 accepts a name with a reserved character only percent-encoded, and returns ":", "@", "+" and "=" not
+# encoded, "/" as %2F and a space as %20 (read from a live server). A raw ":" or a raw space in a request answers 500.
+AUTH_GROUP_PROJECT_VIEW = {"entity_type": "project", "url": "/1.0/projects/default", "entitlement": "can_view"}
+AUTH_GROUP_NAME_URLS = [
+    # The URL of the task, the other spelling, what LXD stores.
+    ("/1.0/images/aliases/a:b", "/1.0/images/aliases/a%3Ab", "/1.0/images/aliases/a:b"),
+    ("/1.0/images/aliases/a%3Ab", "/1.0/images/aliases/a:b", "/1.0/images/aliases/a:b"),
+    ("/1.0/images/aliases/a b?project=web", "/1.0/images/aliases/a%20b?project=web", "/1.0/images/aliases/a%20b?project=web"),
+    ("/1.0/images/aliases/a%40b", "/1.0/images/aliases/a@b", "/1.0/images/aliases/a@b"),
+    ("/1.0/images/aliases/a%2Bb%3Dc", "/1.0/images/aliases/a+b=c", "/1.0/images/aliases/a+b=c"),
+    ("/1.0/images/aliases/team%2Fweb", "/1.0/images/aliases/team%2fweb", "/1.0/images/aliases/team%2Fweb"),
+]
+
+
+@pytest.mark.parametrize(("url", "other", "stored"), AUTH_GROUP_NAME_URLS)
+def test_auth_group_url_with_a_reserved_character_in_a_name(lxd, run, url, other, stored):
+    def wanted(text):
+        return [AUTH_GROUP_PROJECT_VIEW, {"entity_type": "image_alias", "url": text, "entitlement": "can_view"}]
+
+    result = run(lxd_auth_group, {"name": "ops", "permissions": wanted(url)})
+    assert result.get("failed") is not True, result
+    assert result["changed"] is True
+    # The return value is what LXD stores.
+    assert [item["url"] for item in result["group"]["permissions"]] == [stored, "/1.0/projects/default"]
+    del lxd.requests[:]
+    for text in (url, other, stored):
+        for mode in ("exact", "merge"):
+            result = run(lxd_auth_group, {"name": "ops", "permissions": wanted(text), "permissions_mode": mode})
+            assert result.get("failed") is not True, (text, mode, result)
+            assert result["changed"] is False, (text, mode, result)
+    assert lxd.writes() == []
+    assert [item["url"] for item in result["group"]["permissions"]] == [stored, "/1.0/projects/default"]
+
+
+def test_auth_group_sends_a_stored_url_back_in_the_form_that_lxd_accepts(lxd, run):
+    # A group as LXD returns it. LXD refuses its own form of the first URL in a request.
+    stored = [
+        {"entity_type": "image_alias", "url": "/1.0/images/aliases/a:b?project=default", "entitlement": "can_view"},
+        {"entity_type": "image_alias", "url": "/1.0/images/aliases/team%2Fweb?project=default", "entitlement": "can_view"},
+        dict(AUTH_GROUP_PROJECT_VIEW),
+    ]
+    lxd.add("/1.0/auth/groups/ops", {"name": "ops", "description": "", "permissions": [dict(item) for item in stored], "identities": {}})
+    del lxd.requests[:]
+    sent = [
+        {"entity_type": "image_alias", "url": "/1.0/images/aliases/a%3Ab", "entitlement": "can_view"},
+        {"entity_type": "image_alias", "url": "/1.0/images/aliases/team%2Fweb", "entitlement": "can_view"},
+        dict(AUTH_GROUP_PROJECT_VIEW),
+    ]
+    # Another option of the group changes: the module sends the stored permissions back.
+    result = run(lxd_auth_group, {"name": "ops", "description": "new"})
+    assert result.get("failed") is not True, result
+    assert result["changed"] is True
+    assert lxd.writes() == [("PUT", "/1.0/auth/groups/ops", {"description": "new", "permissions": sent})]
+    assert result["group"]["description"] == "new"
+    assert [item["url"] for item in result["group"]["permissions"]] == [item["url"].replace("?project=default", "") for item in stored]
+    # One more permission in merge mode: the same.
+    del lxd.requests[:]
+    more = [{"entity_type": "server", "url": "/1.0", "entitlement": "viewer"}]
+    result = run(lxd_auth_group, {"name": "ops", "permissions": more, "permissions_mode": "merge"})
+    assert result.get("failed") is not True, result
+    assert result["changed"] is True
+    assert lxd.writes() == [("PUT", "/1.0/auth/groups/ops", {"description": "new", "permissions": sent + more})]
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("/1.0", "/1.0"),
+        ("/1.0/instances/c1?project=default", "/1.0/instances/c1"),
+        ("/1.0/images/aliases/a:b", "/1.0/images/aliases/a%3Ab"),
+        ("/1.0/images/aliases/a%3Ab?project=default", "/1.0/images/aliases/a%3Ab"),
+        ("/1.0/images/aliases/a%3ab", "/1.0/images/aliases/a%3Ab"),
+        ("/1.0/images/aliases/team%2Fweb", "/1.0/images/aliases/team%2Fweb"),
+        ("/1.0/images/aliases/team/web", "/1.0/images/aliases/team/web"),
+        ("/1.0/images/aliases/a b@c+d=e", "/1.0/images/aliases/a%20b%40c%2Bd%3De"),
+        ("/1.0/images/aliases/50%", "/1.0/images/aliases/50%25"),
+        ("/1.0/images/aliases/50%25", "/1.0/images/aliases/50%25"),
+        ("/1.0/storage-pools/p:1/volumes/custom/v:1?target=m1&project=web", "/1.0/storage-pools/p%3A1/volumes/custom/v%3A1?project=web&target=m1"),
+    ],
+)
+def test_auth_group_normalize_url(url, expected):
+    assert lxd_auth_group.normalize_url(url) == expected
 
 
 # ----------------------------------------------------------------------

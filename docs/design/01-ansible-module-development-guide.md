@@ -359,6 +359,82 @@ from ansible_collections.smcavoy.lxd.plugins.module_utils._client import LXDClie
 - Do not return large blobs, for example full logs.
 - Return the resource in its server form after the change. Use one key, named after the resource.
 
+#### The name of the object key
+
+The key is the word for the object at the end of the module name, without the family prefix: `lxd_network_acl` returns
+`acl`, `lxd_cluster_member` returns `member`. A module name with no family prefix is the key as it is: `instance`,
+`network`, `project`, `placement_group`.
+
+Some keys keep more of the module name:
+
+- `storage_pool` and `load_balancer_pool`: `pool` alone could be either object, and `pool` is also the option that names
+  the storage pool in the storage modules.
+- `identity_provider_group`: `group` alone is the authorization group, the object that this mapping points to.
+- `storage_volume` and `image_registry`: the list shows no second meaning for `volume` or `registry`. These keys keep
+  the prefix so that they have the same form as `storage_pool` and as the list keys of their `_info` modules.
+
+A new module follows the first paragraph. It keeps the prefix only when the short word already names another object or
+an option of the collection.
+
+The complete list, made from the `RETURN` documentation of the modules (`ansible-doc --json`). Make it again when a
+module is added. The last column is the list key of the matching `_info` module, where one exists.
+
+| Module | Object key | List key of the `_info` module |
+|---|---|---|
+| `lxd_auth_group` | `group` |  |
+| `lxd_auth_identity` | `identity` |  |
+| `lxd_auth_identity_provider_group` | `identity_provider_group` |  |
+| `lxd_auth_identity_token` | `identity` |  |
+| `lxd_cluster` | `cluster` |  |
+| `lxd_cluster_group` | `group` |  |
+| `lxd_cluster_link` | `link` | `links` |
+| `lxd_cluster_member` | `member` | `members` |
+| `lxd_image` | `image` | `images` |
+| `lxd_image_alias` | `alias` |  |
+| `lxd_image_registry` | `image_registry` | `image_registries` |
+| `lxd_instance` | `instance` | `instances` |
+| `lxd_instance_backup` | `backup` |  |
+| `lxd_instance_device` | `device` |  |
+| `lxd_instance_file` | `file` |  |
+| `lxd_instance_metadata` | `metadata` |  |
+| `lxd_instance_rebuild` | `instance` |  |
+| `lxd_instance_snapshot` | `snapshot` |  |
+| `lxd_network` | `network` | `networks` |
+| `lxd_network_acl` | `acl` | `acls` |
+| `lxd_network_forward` | `forward` |  |
+| `lxd_network_load_balancer` | `load_balancer` |  |
+| `lxd_network_load_balancer_pool` | `load_balancer_pool` |  |
+| `lxd_network_peer` | `peer` |  |
+| `lxd_network_zone` | `zone` |  |
+| `lxd_network_zone_record` | `record` |  |
+| `lxd_placement_group` | `placement_group` |  |
+| `lxd_profile` | `profile` | `profiles` |
+| `lxd_project` | `project` | `projects` |
+| `lxd_replicator` | `replicator` | `replicators` |
+| `lxd_server_config` | `config` |  |
+| `lxd_storage_bucket` | `bucket` |  |
+| `lxd_storage_bucket_key` | `key` |  |
+| `lxd_storage_pool` | `storage_pool` | `storage_pools` |
+| `lxd_storage_volume` | `storage_volume` | `storage_volumes` |
+| `lxd_storage_volume_backup` | `backup` |  |
+| `lxd_storage_volume_snapshot` | `snapshot` |  |
+| `lxd_trust_certificate` | `certificate` |  |
+| `lxd_warning` | `warning` | `lxd_warnings` |
+
+Notes on the list:
+
+- Two modules can use the same key (`group`, `identity`, `instance`, `snapshot`, `backup`). That is not a conflict: a
+  registered result comes from one module. Inside one family the same key must have the same type. `instance` is the
+  instance object in `lxd_instance` and `lxd_instance_rebuild`, so `lxd_instance_device` returns the instance name as
+  `instance_name`.
+- `lxd_auth_identity_token` returns the identity that owns the token, and `lxd_instance_rebuild` returns the instance.
+  The key names the object, not the module.
+- `lxd_auth_info` returns `groups`, `identities` and `identity_provider_groups`, the plural forms of the keys of the three
+  `lxd_auth_*` modules. `lxd_warning_info` returns `lxd_warnings`, because Ansible uses `warnings` in every result.
+- These modules return no object: `lxd_cluster_certificate`, `lxd_cluster_join_token`, `lxd_image_export`,
+  `lxd_instance_exec`, `lxd_replicator_run`, `lxd_trust_token`. They do an action or issue a token, and return the
+  values of that action.
+
 ### 8.9 Info and facts modules
 
 - Name a read-only module `<resource>_info`. Use the singular form.

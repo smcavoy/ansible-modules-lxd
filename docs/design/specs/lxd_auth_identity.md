@@ -18,19 +18,22 @@ Required API extensions: `access_management_tls` for TLS. `auth_bearer` for bear
 
 ## 3. Identity
 
-`type` and `name`. LXD also accepts the identifier: the fingerprint for TLS, or the ID for bearer and OIDC.
+`authentication_method` and `name`. LXD also accepts the identifier: the fingerprint for TLS, or the ID for bearer and OIDC.
 
 ## 4. Options
 
 | Option | Type | Default | Required | Rule |
 |---|---|---|---|---|
-| `type` | str | | yes | `tls`, `bearer`, or `oidc`. |
+| `authentication_method` | str | | yes | `tls`, `bearer`, or `oidc`. Alias: `type`, the name of the option before the rename. |
 | `name` | str | | yes | The identity name. For `oidc`, the email or the identifier. |
 | `state` | str | `present` | no | `present` or `absent`. |
 | `groups` | list | | no | Group names. `null` means "do not manage". |
 | `certificate` | str | | no | For `tls`. A PEM certificate. Create, or replace with `tls_certificate`. |
 | `pending` | bool | `false` | no | For `tls`, create-only. Make a pending identity and return a join token. |
 | `bearer_type` | str | `client` | no | For `bearer`, create-only. `client` or `devlxd`. |
+
+The option has the name of the LXD field `authentication_method`. The field `type` of an identity in LXD is another value
+(`Client certificate`, `Client token bearer`, `OIDC client`, ...); the module returns both in `identity` as LXD sends them.
 
 `oidc` identities exist only after a login. The module cannot create them. It can set their groups or delete them.
 
@@ -108,6 +111,8 @@ Fixture: `lxd/standalone`. Standard cases C1 to C5 and C9 to C12 for `tls`. Skip
 | AID3 | A bearer identity with a group. | The identity has the group. |
 | AID4 | Groups in another order make no change. | `changed` is false. |
 | AID5 | `oidc` create fails. | `msg` holds `login`. |
+| AID6 | The alias `type` gives the same result as `authentication_method`. | `changed` is false and `identity` is the same. |
+| AID7 | Both names in one task. | Ansible uses the value of the alias `type` and warns. |
 
 ## 12. Hardware exceptions
 

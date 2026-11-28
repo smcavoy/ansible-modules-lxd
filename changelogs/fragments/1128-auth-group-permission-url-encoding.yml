@@ -1,0 +1,10 @@
+---
+bugfixes:
+  - >-
+    lxd_auth_group - a permission ``url`` whose entity name holds a reserved character now works. LXD returns such a
+    name with ``:``, ``@``, ``+`` and ``=`` not percent-encoded, and refuses a raw ``:`` or a raw space in a request
+    for an entity of a project. Before, a task with ``%3A``, ``%40``, ``%2B`` or ``%3D`` in the ``url`` reported a
+    change on each run, a raw ``:`` or a raw space failed with HTTP 500, and every later change of a group that held a
+    permission on a name with ``:`` failed, because the module sent the URL back as LXD had returned it. The module
+    now compares the decoded names and sends each name percent-encoded. A ``/`` inside a name must still be written
+    as ``%2F``.

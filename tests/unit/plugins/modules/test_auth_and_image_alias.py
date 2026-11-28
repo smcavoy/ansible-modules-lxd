@@ -34,7 +34,7 @@ TLS = "/1.0/auth/identities/tls/laptop"
 
 
 def test_bearer_identity_life_cycle(server, run):
-    args = {"type": "bearer", "name": "ci", "groups": ["ops", "dev", "ops"]}
+    args = {"authentication_method": "bearer", "name": "ci", "groups": ["ops", "dev", "ops"]}
     assert run(lxd_auth_identity, args, check_mode=True)["changed"] is True
     assert server.writes() == []
 
@@ -53,20 +53,20 @@ def test_bearer_identity_life_cycle(server, run):
     assert result["diff"]["before"]["groups"] == ["dev", "ops"]
     assert result["diff"]["after"]["groups"] == ["dev"]
 
-    absent = {"type": "bearer", "name": "ci", "state": "absent"}
+    absent = {"authentication_method": "bearer", "name": "ci", "state": "absent"}
     assert run(lxd_auth_identity, absent)["changed"] is True
     assert server.get(BEARER) is None
     assert run(lxd_auth_identity, absent)["changed"] is False
 
 
 def test_devlxd_bearer_type(lxd, run):
-    result = run(lxd_auth_identity, {"type": "bearer", "name": "ci", "bearer_type": "devlxd"})
+    result = run(lxd_auth_identity, {"authentication_method": "bearer", "name": "ci", "bearer_type": "devlxd"})
     assert result["changed"] is True, result
     assert lxd.get(BEARER)["type"] == "DevLXD token bearer"
 
 
 def test_tls_identity_with_a_certificate_and_a_new_certificate(server, run):
-    args = {"type": "tls", "name": "laptop", "certificate": pem(b"cert-one")}
+    args = {"authentication_method": "tls", "name": "laptop", "certificate": pem(b"cert-one")}
     result = run(lxd_auth_identity, args)
     assert result["changed"] is True, result
     assert result["identity"]["fingerprint"] == hashlib.sha256(b"cert-one").hexdigest()
@@ -83,7 +83,7 @@ def test_tls_identity_with_a_certificate_and_a_new_certificate(server, run):
 
 
 def test_pending_tls_identity_returns_a_join_token(server, run):
-    result = run(lxd_auth_identity, {"type": "tls", "name": "laptop", "pending": True, "groups": ["ops"]})
+    result = run(lxd_auth_identity, {"authentication_method": "tls", "name": "laptop", "pending": True, "groups": ["ops"]})
     assert result["changed"] is True, result
     token = json.loads(base64.b64decode(result["join_token"]))
     assert token["client_name"] == "laptop"
@@ -92,7 +92,7 @@ def test_pending_tls_identity_returns_a_join_token(server, run):
 
 
 def test_pending_tls_identity_in_check_mode_writes_nothing_and_has_no_token(lxd, run):
-    result = run(lxd_auth_identity, {"type": "tls", "name": "laptop", "pending": True}, check_mode=True)
+    result = run(lxd_auth_identity, {"authentication_method": "tls", "name": "laptop", "pending": True}, check_mode=True)
     assert result["changed"] is True, result
     assert "join_token" not in result
     assert lxd.writes() == []
@@ -101,9 +101,9 @@ def test_pending_tls_identity_in_check_mode_writes_nothing_and_has_no_token(lxd,
 @pytest.mark.parametrize(
     ("args", "text"),
     [
-        ({"type": "tls", "name": "laptop"}, "certificate or pending is required"),
-        ({"type": "oidc", "name": "someone@example.com"}, "only after a login"),
-        ({"type": "tls", "name": "laptop", "certificate": "not a certificate"}, "not a valid PEM certificate"),
+        ({"authentication_method": "tls", "name": "laptop"}, "certificate or pending is required"),
+        ({"authentication_method": "oidc", "name": "someone@example.com"}, "only after a login"),
+        ({"authentication_method": "tls", "name": "laptop", "certificate": "not a certificate"}, "not a valid PEM certificate"),
     ],
     ids=["tls-without-certificate", "oidc", "bad-certificate"],
 )

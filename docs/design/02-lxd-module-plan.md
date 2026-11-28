@@ -317,6 +317,7 @@ On a standalone server, fail if the task sets `member_config`.
 - Every resource module supports diff mode. `before` and `after` hold only managed fields.
 - Each resource module returns the resource after the change, under a key named after the resource.
   Example: `lxd_network` returns `network`.
+  The module guide, section 8.8, has the rule for the name and the list of the keys.
 - In check mode, return the predicted object.
 - When `state: absent`, return the object as `None` and a `changed` flag.
 - An info module returns a list under the plural key, for example `networks`. A missing `name` gives an empty list, not a failure.
@@ -447,7 +448,7 @@ Cluster: "yes" means that the module needs a cluster test. See the testing frame
 | Module | API | Notes | Priority | Cluster | Terraform |
 |---|---|---|---|---|---|
 | `lxd_auth_group` | `/1.0/auth/groups` | `permissions` list of entity type, URL, entitlement. Compare as a set. | P1 | no | `lxd_auth_group` |
-| `lxd_auth_identity` | `/1.0/auth/identities/{tls,bearer,oidc}` | `type`, `groups`. TLS from a certificate or a pending token. | P1 | no | `lxd_auth_identity` |
+| `lxd_auth_identity` | `/1.0/auth/identities/{tls,bearer,oidc}` | `authentication_method`, `groups`. TLS from a certificate or a pending token. | P1 | no | `lxd_auth_identity` |
 | `lxd_auth_identity_token` | `POST .../bearer/{id}/token` | Issues a bearer token. Action module. `no_log` result. | P2 | no | `lxd_auth_identity_token` |
 | `lxd_auth_identity_provider_group` | `/1.0/auth/identity-provider-groups` | Map IdP groups to LXD groups. | P2 | no | `lxd_auth_identity_provider_group` |
 | `lxd_auth_info` | Identities, groups, `/current`, `/permissions` | Read. Include effective groups. | P2 | no | data sources |

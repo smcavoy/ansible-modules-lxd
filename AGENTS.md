@@ -163,6 +163,14 @@ Found on 2026-11-28, on LXD 6.10.2.
 - Permissions of an auth group: a `url` that does not match `entity_type` answers 400 "Entity type does not
   correspond to entity reference". An entity that does not exist answers 400 "Could not resolve permission URLs",
   but only when the group can view the project; else the error names the project. LXD accepts a name with a
-  reserved character only percent-encoded, returns `/` as `%2F`, and returns `:`, `@`, `+` and `=` not encoded.
+  reserved character only percent-encoded, returns `/` as `%2F` and a space as `%20`, and returns `:`, `@`, `+` and
+  `=` not encoded. A raw `:` or a raw space in the URL of an entity of a project (image alias, profile, storage
+  volume, network zone) answers HTTP 500, so LXD refuses such a URL in the form in which it returns it.
+  `lxd_auth_group` compares and sends each path segment as `quote(unquote(segment), safe="")`. A raw `/` in a
+  name cannot work: write `%2F`.
+- Names: an image alias accepts `/`, `:`, `@`, `+`, `=` and a space. A profile accepts all but `/`. A project, a
+  storage pool and a custom volume accept `:`, `@`, `+` and `=`. A bridge network and an instance accept none.
+- With an option and its alias in one task, ansible-core 2.19 uses the value of the alias and warns "Both option
+  X and its alias Y are set."
 - With ansible-core 2.19, the items of a registered result of a task with `loop` have no `warnings`. Assert on
   the warnings of a task without a loop.

@@ -59,6 +59,9 @@ options:
       url:
         description:
           - The API URL of the entity, for example V(/1.0/projects/web).
+          - The module compares the URL with the one that LXD returns after it decodes the names, and it ignores C(project=default).
+          - Write a C(/) inside a name as C(%2F), for example V(/1.0/images/aliases/team%2Fweb). The module percent-encodes the
+            other characters of a name, so V(/1.0/images/aliases/a:b) and V(/1.0/images/aliases/a%3Ab) are the same entity.
         type: str
         required: true
       entitlement:
@@ -98,7 +101,7 @@ EXAMPLES = r"""
 """
 
 RETURN = r"""
-auth_group:
+group:
   description:
     - The group after the change, as LXD returns it.
     - In check mode, the predicted group.
@@ -117,7 +120,7 @@ auth_group:
 """
 
 import typing as t
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 from ansible_collections.smcavoy.lxd.plugins.module_utils._client import api_path
 from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModule
@@ -130,14 +133,19 @@ FIELDS = ("description", "permissions")
 
 
 def normalize_url(url: str) -> str:
-    """Return an entity URL in one form: without C(project=default), and with the query in a fixed order.
+    """Return an entity URL in one form: each path segment percent-encoded, no C(project=default), the query in a fixed order.
 
     LXD takes C(/1.0/instances/c1) as an instance of the default project, and returns C(/1.0/instances/c1?project=default).
-    Without one form for both, each run sees a difference.
+    LXD 6.10.2 returns the name C(a:b) as C(a:b) and C(a/b) as C(a%2Fb), but accepts a name with a reserved character only
+    percent-encoded: a raw colon or a raw space in a request answers HTTP 500. So the URL that LXD returns is not always
+    a URL that LXD accepts. Without one form for all, each run sees a difference, or sends a URL that LXD refuses.
+    The form encodes every character of a segment that is not a letter, a digit or one of C(-._~). It decodes first, so
+    it does not encode an encoded segment again. A slash that is not encoded separates two segments.
     """
     parts = urlsplit(url)
+    path = "/".join(quote(unquote(segment), safe="") for segment in parts.path.split("/"))
     query = sorted((key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if (key, value) != ("project", "default"))
-    return parts.path + ("?" + urlencode(query) if query else "")
+    return path + ("?" + urlencode(query) if query else "")
 
 
 def normalize_permissions(items: t.Iterable[t.Mapping[str, t.Any]] | None) -> list[dict[str, str]]:
@@ -170,7 +178,7 @@ class AuthGroupModule:
             }
             self.mod.write("POST", api_path("auth", "groups"), body=body)
             after = {key: body[key] for key in FIELDS}
-            self.mod.exit(True, before={}, after=after, auth_group=self.final(dict(body, identities={})))
+            self.mod.exit(True, before={}, after=after, group=self.final(dict(body, identities={})))
         server = current
         current = dict(current, permissions=normalize_permissions(current.get("permissions")))
         plan = Plan(current, FIELDS)
@@ -182,19 +190,19 @@ class AuthGroupModule:
                 wanted = normalize_permissions(current["permissions"] + wanted)
             plan.set("permissions", wanted)
         if not plan.is_changed:
-            self.mod.exit(False, before=plan.before(), after=plan.after(), auth_group=server)
+            self.mod.exit(False, before=plan.before(), after=plan.after(), group=server)
         body = {"description": plan.new.get("description") or "", "permissions": plan.new.get("permissions") or []}
         self.mod.write("PUT", self.path, body=body, etag=etag)
-        self.mod.exit(True, before=plan.before(), after=plan.after(), auth_group=self.final(plan.new))
+        self.mod.exit(True, before=plan.before(), after=plan.after(), group=self.final(plan.new))
 
     def absent(self) -> None:
         """Make sure that the group does not exist."""
         current, _etag = self.read()
         if current is None:
-            self.mod.exit(False, before={}, after={}, auth_group=None)
+            self.mod.exit(False, before={}, after={}, group=None)
         self.mod.write("DELETE", self.path)
         before = {"description": current.get("description"), "permissions": normalize_permissions(current.get("permissions"))}
-        self.mod.exit(True, before=before, after={}, auth_group=None)
+        self.mod.exit(True, before=before, after={}, group=None)
 
     def final(self, predicted: dict[str, t.Any]) -> dict[str, t.Any]:
         """Return the group from the server, or the prediction in check mode."""

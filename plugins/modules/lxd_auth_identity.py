@@ -26,10 +26,13 @@ attributes:
   idempotent:
     support: full
 options:
-  type:
+  authentication_method:
     description:
-      - The authentication method of the identity.
+      - The authentication method of the identity. LXD has the same name for this field.
+      - The key C(type) of the returned identity is a different field of LXD, for example V(Client certificate).
+      - The old name O(type) of this option stays as an alias.
     type: str
+    aliases: ["type"]
     required: true
     choices: ["tls", "bearer", "oidc"]
   name:
@@ -53,13 +56,13 @@ options:
     elements: str
   certificate:
     description:
-      - For O(type=tls), the PEM client certificate.
+      - For O(authentication_method=tls), the PEM client certificate.
       - The module compares it by its SHA-256 fingerprint.
       - Mutually exclusive with O(pending).
     type: str
   pending:
     description:
-      - For O(type=tls), create a pending identity and return a join token. The join token is a secret.
+      - For O(authentication_method=tls), create a pending identity and return a join token. The join token is a secret.
       - The module uses it only when it creates the identity. On an identity that no longer waits for its token, the module warns
         and ignores V(true).
       - Mutually exclusive with O(certificate).
@@ -67,7 +70,7 @@ options:
     default: false
   bearer_type:
     description:
-      - For O(type=bearer), the kind of bearer identity.
+      - For O(authentication_method=bearer), the kind of bearer identity.
       - The module uses it only when it creates the identity.
     type: str
     choices:
@@ -84,7 +87,7 @@ seealso:
 EXAMPLES = r"""
 - name: Trust a client certificate and put it in a group
   smcavoy.lxd.lxd_auth_identity:
-    type: tls
+    authentication_method: tls
     name: alice
     certificate: "{{ lookup('ansible.builtin.file', 'alice.crt') }}"
     groups:
@@ -92,7 +95,7 @@ EXAMPLES = r"""
 
 - name: Create a pending TLS identity and keep the join token
   smcavoy.lxd.lxd_auth_identity:
-    type: tls
+    authentication_method: tls
     name: bob
     pending: true
   register: bob_identity
@@ -100,7 +103,7 @@ EXAMPLES = r"""
 
 - name: Remove the identity
   smcavoy.lxd.lxd_auth_identity:
-    type: tls
+    authentication_method: tls
     name: alice
     state: absent
 """
@@ -172,7 +175,7 @@ class IdentityModule:
 
     def __init__(self, mod: LXDModule) -> None:
         self.mod = mod
-        self.kind: str = mod.params["type"]
+        self.kind: str = mod.params["authentication_method"]
         self.name: str = mod.params["name"]
         self.path = api_path("auth", "identities", self.kind, self.name)
         try:
@@ -263,7 +266,7 @@ class IdentityModule:
 def get_argument_spec() -> ArgumentSpecMutT:
     """Return the argument spec of the module."""
     return {
-        "type": {"type": "str", "required": True, "choices": ["tls", "bearer", "oidc"]},
+        "authentication_method": {"type": "str", "required": True, "choices": ["tls", "bearer", "oidc"], "aliases": ["type"]},
         "name": {"type": "str", "required": True},
         "state": {"type": "str", "default": "present", "choices": ["present", "absent"]},
         "groups": {"type": "list", "elements": "str"},
@@ -277,7 +280,7 @@ def main() -> None:
     """Run the module."""
     mod = LXDModule(get_argument_spec(), mutually_exclusive=[["certificate", "pending"]])
     extensions = {"tls": ["access_management_tls"], "bearer": ["auth_bearer"], "oidc": ["access_management"]}
-    missing = mod.client.missing_extensions(extensions[mod.params["type"]])
+    missing = mod.client.missing_extensions(extensions[mod.params["authentication_method"]])
     if missing:
         mod.fail(f"LXD server lacks the API extensions: {', '.join(missing)}")
     identity = IdentityModule(mod)

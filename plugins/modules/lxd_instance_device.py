@@ -85,9 +85,11 @@ EXAMPLES = r"""
 """
 
 RETURN = r"""
-instance:
+instance_name:
   description:
-    - The instance name.
+    - The instance name, as given in O(instance).
+    - Before the rename this key had the name C(instance). In M(smcavoy.lxd.lxd_instance) the key C(instance) is the instance object,
+      so this module no longer uses that name for a string.
   returned: always
   type: str
   sample: web1
@@ -183,10 +185,10 @@ class DeviceModule:
         devices = dict(instance.get("devices") or {})
         current = devices.get(self.name)
         if current == wanted:
-            self.mod.exit(False, before={"device": current}, after={"device": wanted}, instance=self.instance, device=current, restarted=False)
+            self.mod.exit(False, before={"device": current}, after={"device": wanted}, instance_name=self.instance, device=current, restarted=False)
         devices[self.name] = wanted
         self.put(instance, devices, etag)
-        self.mod.exit(True, before={"device": current or {}}, after={"device": wanted}, instance=self.instance, device=wanted, restarted=self.restarted)
+        self.mod.exit(True, before={"device": current or {}}, after={"device": wanted}, instance_name=self.instance, device=wanted, restarted=self.restarted)
 
     def absent(self) -> None:
         """Make sure that the instance does not have the device."""
@@ -194,9 +196,9 @@ class DeviceModule:
         devices = dict(instance.get("devices") or {})
         current = devices.pop(self.name, None)
         if current is None:
-            self.mod.exit(False, before={}, after={}, instance=self.instance, device=None, restarted=False)
+            self.mod.exit(False, before={}, after={}, instance_name=self.instance, device=None, restarted=False)
         self.put(instance, devices, etag)
-        self.mod.exit(True, before={"device": current}, after={}, instance=self.instance, device=None, restarted=self.restarted)
+        self.mod.exit(True, before={"device": current}, after={}, instance_name=self.instance, device=None, restarted=self.restarted)
 
 
 def get_argument_spec() -> ArgumentSpecMutT:

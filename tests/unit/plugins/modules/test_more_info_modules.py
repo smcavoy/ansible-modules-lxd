@@ -556,15 +556,56 @@ def test_auth_info_identities(auth, run):
     assert [(item["authentication_method"], item["name"]) for item in result["identities"]] == [("bearer", "bot"), ("tls", "ci")]
     assert "effective_groups" not in result["identities"][0]
 
-    result = run(lxd_auth_info, {"gather": ["identities"], "identity_type": "tls"})
+    result = run(lxd_auth_info, {"gather": ["identities"], "authentication_method": "tls"})
     assert [item["name"] for item in result["identities"]] == ["ci"]
 
-    assert run(lxd_auth_info, {"gather": ["identities"], "identity_type": "oidc"})["identities"] == []
+    assert run(lxd_auth_info, {"gather": ["identities"], "authentication_method": "oidc"})["identities"] == []
 
     # The effective groups come from the state of each identity. An identity without a state has none.
     result = run(lxd_auth_info, {"gather": ["identities"], "include_effective_groups": True})
     assert [item["effective_groups"] for item in result["identities"]] == [[], ["ops", "everyone"]]
     assert "/1.0/auth/identities/tls/ci/state" in targets(auth, "/1.0/auth")
+
+
+AUTH_ALIAS_WARNING = "Both option authentication_method and its alias identity_type are set."
+
+
+def auth_names(result):
+    assert result.get("failed") is not True, result
+    return [item["name"] for item in result["identities"]]
+
+
+def auth_warnings(result):
+    """The warning texts of a result. ansible-core 2.19 returns objects, older versions strings."""
+    return [item["event"]["msg"] if isinstance(item, dict) else str(item) for item in result.get("warnings", [])]
+
+
+def test_auth_info_authentication_method_filters_the_identities(auth, run):
+    # The option compares the LXD field authentication_method, not the LXD field type ("Client certificate", ...).
+    result = run(lxd_auth_info, {"gather": ["identities"], "authentication_method": "bearer"})
+    assert auth_names(result) == ["bot"]
+    assert result["identities"][0]["type"] == "Client token bearer"
+    assert AUTH_ALIAS_WARNING not in auth_warnings(result)
+    assert lxd_auth_info.get_argument_spec()["authentication_method"]["aliases"] == ["identity_type"]
+    assert "identity_type" not in lxd_auth_info.get_argument_spec()
+
+
+def test_auth_info_old_name_identity_type_is_an_alias(auth, run):
+    new = run(lxd_auth_info, {"gather": ["identities"], "authentication_method": "tls"})
+    old = run(lxd_auth_info, {"gather": ["identities"], "identity_type": "tls"})
+    assert auth_names(new) == ["ci"]
+    assert old["identities"] == new["identities"]
+    assert AUTH_ALIAS_WARNING not in auth_warnings(old)
+
+
+@pytest.mark.parametrize("first", ["authentication_method", "identity_type"])
+def test_auth_info_both_names_use_the_alias_and_warn(auth, run, first):
+    # This is the rule of ansible-core for an option and its alias in one task: the value of the alias wins, with a warning.
+    values = {"authentication_method": "bearer", "identity_type": "tls"}
+    second = "identity_type" if first == "authentication_method" else "authentication_method"
+    result = run(lxd_auth_info, {"gather": ["identities"], first: values[first], second: values[second]})
+    assert auth_names(result) == ["ci"]
+    assert AUTH_ALIAS_WARNING in auth_warnings(result)
 
 
 def test_auth_info_groups_and_permissions(auth, run):

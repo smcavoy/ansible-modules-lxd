@@ -31,6 +31,10 @@ Required API extensions: `access_management`.
 
 Example permission: `{entity_type: project, url: /1.0/projects/web, entitlement: operator}`.
 The module accepts `url` with or without the `?project=` query. It compares the normalized form.
+The normalized form has no `project=default`, a sorted query, and each path segment percent-encoded (decoded first, so `a:b`,
+`a%3Ab` and `a%3ab` are one name). The module sends this form, also for the permissions that it read from LXD: LXD 6.10.2
+returns `:`, `@`, `+` and `=` not encoded, and refuses a raw `:` or a raw space in a request for an entity of a project.
+A `/` inside a name must be written as `%2F`; a raw `/` separates two path segments.
 
 ## 5. Computed keys
 
@@ -64,10 +68,10 @@ The diff holds `description` and `permissions`, sorted.
 
 | Key | Type | Rule |
 |---|---|---|
-| `auth_group` | dict | The group from `GET`, with `identities` and `identity_provider_groups`. `null` after a delete. |
+| `group` | dict | The group from `GET`, with `identities` and `identity_provider_groups`. `null` after a delete. |
 
 ```yaml
-auth_group:
+group:
   name: web-operators
   description: Operators of the web project
   permissions:

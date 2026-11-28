@@ -27,7 +27,7 @@
     - name: "AU2: read the TLS identities, the groups, and the provider groups"
       smcavoy.lxd.lxd_auth_info:
         gather: [identities, groups, identity_provider_groups]
-        identity_type: tls
+        authentication_method: tls
         include_effective_groups: true
       register: au2_result
 
@@ -56,6 +56,32 @@
           - au3_result.permissions | map(attribute='entity_type') | unique | list == ['project']
           - au4_result is not changed
           - au4_result.current.authentication_method == 'tls'
+
+    - name: "AU5: the old option name identity_type is an alias"
+      smcavoy.lxd.lxd_auth_info:
+        gather: [identities]
+        identity_type: tls
+        include_effective_groups: true
+      register: au5_result
+
+    - name: "AU6: both names in one task"
+      smcavoy.lxd.lxd_auth_info:
+        gather: [identities]
+        authentication_method: bearer
+        identity_type: tls
+      register: au6_result
+
+    - name: "AU5 and AU6: the alias gives the same result; with both names Ansible uses the alias and warns"
+      ansible.builtin.assert:
+        that:
+          - au5_result.identities | map(attribute='authentication_method') | unique | list == ['tls']
+          - au1_result.current.id in (au2_result.identities | map(attribute='id') | list)
+          - au5_result.identities | selectattr('id', 'equalto', au1_result.current.id) | list
+            == au2_result.identities | selectattr('id', 'equalto', au1_result.current.id) | list
+          - au5_result.warnings | default([]) | select('search', 'alias') | list | length == 0
+          - au6_result.identities | length >= 1
+          - au6_result.identities | map(attribute='authentication_method') | unique | list == ['tls']
+          - au6_result.warnings | select('search', 'Both option authentication_method and its alias identity_type are set') | list | length == 1
   always:
     - name: Remove the test group
       smcavoy.lxd.lxd_auth_group:

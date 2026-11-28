@@ -1,0 +1,6 @@
+---
+minor_changes:
+  - >-
+    lxd_auth_info - the option ``identity_type`` has the new name ``authentication_method``, the same name as in
+    ``lxd_auth_identity`` and in LXD. It keeps only the identities with this authentication method. The old name
+    ``identity_type`` stays as an alias, so tasks continue to work.

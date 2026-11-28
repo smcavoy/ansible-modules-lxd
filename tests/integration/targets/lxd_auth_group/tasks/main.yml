@@ -20,6 +20,10 @@
   vars:
     grp: "t-{{ lxd_run_id }}-grp"
     grp_url: "{{ lxd_url }}/1.0/auth/groups/t-{{ lxd_run_id }}-grp"
+    # Image alias names with a slash and with a colon. LXD accepts both in a name.
+    alias_slash: "t-{{ lxd_run_id }}-ag/web"
+    alias_colon: "t-{{ lxd_run_id }}-ag:web"
+    alias_base: "/1.0/images/aliases/t-{{ lxd_run_id }}-ag"
   block:
     - name: "C1: check mode predicts a create"
       smcavoy.lxd.lxd_auth_group:
@@ -152,7 +156,7 @@
       ansible.builtin.assert:
         that:
           - ag2_result is changed
-          - ag2_result.auth_group.permissions | length == 3
+          - ag2_result.group.permissions | length == 3
     - name: "AG3: a permission on an entity of the default project, without the project in the URL, two times"
       smcavoy.lxd.lxd_auth_group:
         name: "{{ grp }}"
@@ -173,6 +177,93 @@
           - ag3_result.results[0] is changed
           - ag3_result.results[1] is not changed
           - "'/1.0/profiles/default?project=default' in (ag3_server.json.metadata.permissions | map(attribute='url') | list)"
+    - name: "AG4: read the test image"
+      ansible.builtin.uri:
+        url: "{{ lxd_url }}/1.0/images/aliases/{{ lxd_image_ct | urlencode | replace('/', '%2F') }}"
+        status_code: [200]
+      register: ag4_image
+      retries: 3
+      delay: 2
+      until: ag4_image is not failed
+    - name: "AG4: make an image alias with a slash and one with a colon in the name"
+      smcavoy.lxd.lxd_image_alias:
+        name: "{{ item }}"
+        target: "{{ ag4_image.json.metadata.target }}"
+      loop:
+        - "{{ alias_slash }}"
+        - "{{ alias_colon }}"
+    - name: "AG4: permissions on both aliases, the names percent-encoded, two times"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ grp }}"
+        permissions:
+          - entity_type: "project"
+            url: "/1.0/projects/default"
+            entitlement: "viewer"
+          - entity_type: "image_alias"
+            url: "{{ alias_base }}%2Fweb"
+            entitlement: "can_view"
+          - entity_type: "image_alias"
+            url: "{{ alias_base }}%3Aweb"
+            entitlement: "can_view"
+      loop: [1, 2]
+      register: ag4_result
+    - name: "AG4: read the server"
+      ansible.builtin.uri:
+        url: "{{ grp_url }}"
+        status_code: [200]
+      register: ag4_server
+      retries: 3
+      delay: 2
+      until: ag4_server is not failed
+    - name: "AG4: LXD returns the slash encoded and the colon not encoded, and the second run makes no change"
+      ansible.builtin.assert:
+        that:
+          - ag4_result.results[0] is changed
+          - ag4_result.results[1] is not changed
+          - ag4_result.results[1].group.permissions | map(attribute='url') | sort == ag4_server.json.metadata.permissions | map(attribute='url') | sort
+          - ag4_server.json.metadata.permissions | length == 3
+          - "(alias_base ~ '%2Fweb?project=default') in (ag4_server.json.metadata.permissions | map(attribute='url') | list)"
+          - "(alias_base ~ ':web?project=default') in (ag4_server.json.metadata.permissions | map(attribute='url') | list)"
+    - name: "AG5: the same permissions with the URLs as LXD returns them"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ grp }}"
+        permissions: "{{ ag4_server.json.metadata.permissions }}"
+      register: ag5_result
+    - name: "AG5: no change, and LXD gets no URL that it refuses"
+      ansible.builtin.assert:
+        that:
+          - ag5_result is not changed
+    - name: "AG6: another option changes, so the module sends the stored permissions back"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ grp }}"
+        description: "third"
+      register: ag6_result
+    - name: "AG6: merge one more permission into the stored permissions"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ grp }}"
+        permissions:
+          - entity_type: "server"
+            url: "/1.0"
+            entitlement: "viewer"
+        permissions_mode: "merge"
+      register: ag6_merge
+    - name: "AG6: read the server"
+      ansible.builtin.uri:
+        url: "{{ grp_url }}"
+        status_code: [200]
+      register: ag6_server
+      retries: 3
+      delay: 2
+      until: ag6_server is not failed
+    - name: "AG6: LXD accepts both writes and keeps the permissions on the aliases"
+      ansible.builtin.assert:
+        that:
+          - ag6_result is changed
+          - ag6_merge is changed
+          - ag6_server.json.metadata.description == 'third'
+          - ag6_server.json.metadata.permissions | length == 4
+          - "(alias_base ~ '%2Fweb?project=default') in (ag6_server.json.metadata.permissions | map(attribute='url') | list)"
+          - "(alias_base ~ ':web?project=default') in (ag6_server.json.metadata.permissions | map(attribute='url') | list)"
     - name: "C10: check mode predicts a delete"
       smcavoy.lxd.lxd_auth_group:
         name: "{{ grp }}"
@@ -216,4 +307,12 @@
       smcavoy.lxd.lxd_auth_group:
         name: "{{ grp }}"
         state: "absent"
+      failed_when: false
+    - name: Remove the image aliases
+      smcavoy.lxd.lxd_image_alias:
+        name: "{{ item }}"
+        state: "absent"
+      loop:
+        - "{{ alias_slash }}"
+        - "{{ alias_colon }}"
       failed_when: false
