@@ -62,6 +62,29 @@ change.
 - Every fix ships with a test that fails on the old code. Run the new test against the old code to prove it.
 - Check an LXD behaviour on a live server before you code around it (a curl or a short playbook).
 - A user-visible change gets a changelog fragment.
+- The changelog of a release:
+  - Each release has an entry in `CHANGELOG.md` (made by `antsibull-changelog release` from the fragments). No
+    release without it.
+  - Each release has a section "Breaking Changes / Porting Guide". `antsibull-changelog` leaves out a section with
+    no entry. So when no fragment of the release has `breaking_changes`, add the fragment
+    `changelogs/fragments/<version>-no-breaking-changes.yml` with the one entry `None.` before
+    `antsibull-changelog release`:
+
+    ```yaml
+    ---
+    breaking_changes:
+      - None.
+    ```
+
+    Check the section in `CHANGELOG.md` before the release commit. The rule starts with 0.3.0; the entries of the
+    older releases stay as they are.
+  - What a breaking change is: a change of the name of a field (an option or a return key), of the type of a field,
+    or of what a field does or means. The test: a playbook that runs today behaves in another way with the new
+    version (it warns, fails or gives an error where it did not). A fix can be a breaking change by this test. Its
+    entry says what passed before, what happens now, and what the task writer changes.
+  - Each breaking change explains the migration: the old name and the new name with an arrow (for example
+    "return key `auth_group` -> `group`"), and what a task must change. A renamed option that keeps the old name as
+    an alias is a minor change; its entry shows old name -> new name too, and says that no task must change.
 - Each new `ansible.builtin.uri` read in an integration target gets `retries: 3`, `delay: 2` and
   `until: <var> is not failed`: a busy test server can reset a connection. An assert must be able to fail: no
   `when` that can skip it.

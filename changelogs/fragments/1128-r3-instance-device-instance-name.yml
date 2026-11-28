@@ -1,7 +1,7 @@
 ---
 breaking_changes:
   - >-
-    lxd_instance_device - the return value ``instance`` (the instance name, a string) has the new name
-    ``instance_name``. In ``lxd_instance`` and ``lxd_instance_rebuild`` the key ``instance`` is the instance object, a
-    dictionary. Change ``result.instance`` to ``result.instance_name`` in tasks that read the name from a result of
-    this module. The old key is no longer returned. The option ``instance`` does not change.
+    lxd_instance_device - return key ``instance`` -> ``instance_name`` (the instance name, a string). The old key is
+    gone. In ``lxd_instance`` and ``lxd_instance_rebuild`` the key ``instance`` is the instance object, a dictionary.
+    Change the task: write ``result.instance_name`` where it reads ``result.instance``. The option ``instance`` does
+    not change.
