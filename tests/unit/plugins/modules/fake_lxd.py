@@ -18,7 +18,7 @@ import json
 import posixpath
 import ssl
 import typing as t
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from ansible_collections.smcavoy.lxd.plugins.module_utils._client import LXDResponse
 
@@ -38,6 +38,8 @@ ZERO_TIME = "0001-01-01T00:00:00Z"
 BLOCK_SOURCE_KEY = {"zfs": "zfs.pool_name", "lvm": "lvm.vg_name"}
 BTRFS_UUID = "e7de7644-84f2-479d-aa31-8f61404f9eb2"
 END_CERT = "-----END CERTIFICATE-----"
+# The characters that LXD 6.10.2 does not percent-encode in a name of an entity URL that it returns (the Go path segment form).
+ENTITY_URL_SAFE = "$&+=:@"
 
 
 def pem_fingerprint(pem: str) -> str:
@@ -546,6 +548,26 @@ class FakeLXD:
     # ------------------------------------------------------------------
     # Cluster: the view of one member of a network or a storage pool
 
+    def refuse_permissions(self, body: t.Any) -> LXDResponse | None:
+        """Refuse a permission URL with a raw colon or a raw space in its path, as LXD 6.10.2 does (read from a live server)."""
+        for item in (body or {}).get("permissions") or []:
+            path = urlsplit(item["url"]).path
+            if ":" in path:
+                return self.error(
+                    500, f"Failed checking contextual permission: Invalid tuple '{item['entity_type']}:{path}'. Reason: invalid 'object' field format"
+                )
+            if any(char.isspace() for char in path):
+                return self.error(500, "Failed checking contextual permission: invalid TupleKey.Object: value does not match regex pattern")
+        return None
+
+    @staticmethod
+    def store_permissions(group: dict[str, t.Any]) -> None:
+        """Write each permission URL of a group in the form that LXD 6.10.2 returns: a slash in a name as %2F, a colon not encoded."""
+        for item in group.get("permissions") or []:
+            url = urlsplit(item["url"])
+            path = "/".join(quote(unquote(segment), safe=ENTITY_URL_SAFE) for segment in url.path.split("/"))
+            item["url"] = path + ("?" + url.query if url.query else "")
+
     def entity_local_keys(self, path: str, obj: dict[str, t.Any]) -> set[str]:
         """Return the member-specific keys of a network or a storage pool."""
         kind = path.split("/")[2]
@@ -889,6 +911,8 @@ class FakeLXD:
         name = (body or {}).get("name") or (body or {}).get("listen_address")
         if not name:
             return self.error(400, "No name provided")
+        if path == "/1.0/auth/groups" and (refusal := self.refuse_permissions(body)) is not None:
+            return refusal
         new = f"{path}/{name}"
         if self.get(new, project) is not None:
             return self.error(409, f'"{name}" already exists')
@@ -907,6 +931,8 @@ class FakeLXD:
             obj["status"] = "Pending"
         if path == "/1.0/storage-pools":
             self.block_pool_source(obj)
+        if path == "/1.0/auth/groups":
+            self.store_permissions(obj)
         self.add(new, obj, project)
         return self.done()
 
@@ -922,10 +948,15 @@ class FakeLXD:
             old_source = (obj.get("config") or {}).get("source")
             if old_source is not None and ((body or {}).get("config") or {}).get("source") != old_source:
                 return self.error(400, "Pool source cannot be changed when not in pending state")
+        is_auth_group = path.startswith("/1.0/auth/groups/")
+        if is_auth_group and (refusal := self.refuse_permissions(body)) is not None:
+            return refusal
         keep = {k: obj[k] for k in READ_ONLY + CREATE_ONLY.get(path.split("/")[-2], ()) if k in obj}
         obj.clear()
         obj.update(copy.deepcopy(body))
         obj.update(keep)
+        if is_auth_group:
+            self.store_permissions(obj)
         return self.done()
 
     def on_patch(self, path, query, project, body, headers):

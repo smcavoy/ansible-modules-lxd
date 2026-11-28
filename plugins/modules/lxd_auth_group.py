@@ -59,6 +59,9 @@ options:
       url:
         description:
           - The API URL of the entity, for example V(/1.0/projects/web).
+          - The module compares the URL with the one that LXD returns after it decodes the names, and it ignores C(project=default).
+          - Write a C(/) inside a name as C(%2F), for example V(/1.0/images/aliases/team%2Fweb). The module percent-encodes the
+            other characters of a name, so V(/1.0/images/aliases/a:b) and V(/1.0/images/aliases/a%3Ab) are the same entity.
         type: str
         required: true
       entitlement:
@@ -117,7 +120,7 @@ group:
 """
 
 import typing as t
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 from ansible_collections.smcavoy.lxd.plugins.module_utils._client import api_path
 from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModule
@@ -130,14 +133,19 @@ FIELDS = ("description", "permissions")
 
 
 def normalize_url(url: str) -> str:
-    """Return an entity URL in one form: without C(project=default), and with the query in a fixed order.
+    """Return an entity URL in one form: each path segment percent-encoded, no C(project=default), the query in a fixed order.
 
     LXD takes C(/1.0/instances/c1) as an instance of the default project, and returns C(/1.0/instances/c1?project=default).
-    Without one form for both, each run sees a difference.
+    LXD 6.10.2 returns the name C(a:b) as C(a:b) and C(a/b) as C(a%2Fb), but accepts a name with a reserved character only
+    percent-encoded: a raw colon or a raw space in a request answers HTTP 500. So the URL that LXD returns is not always
+    a URL that LXD accepts. Without one form for all, each run sees a difference, or sends a URL that LXD refuses.
+    The form encodes every character of a segment that is not a letter, a digit or one of C(-._~). It decodes first, so
+    it does not encode an encoded segment again. A slash that is not encoded separates two segments.
     """
     parts = urlsplit(url)
+    path = "/".join(quote(unquote(segment), safe="") for segment in parts.path.split("/"))
     query = sorted((key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if (key, value) != ("project", "default"))
-    return parts.path + ("?" + urlencode(query) if query else "")
+    return path + ("?" + urlencode(query) if query else "")
 
 
 def normalize_permissions(items: t.Iterable[t.Mapping[str, t.Any]] | None) -> list[dict[str, str]]:
