@@ -116,6 +116,8 @@ options:
         description:
           - The cluster member of a storage volume on a pool that is local to each member.
           - Only V(storage_volume) takes it.
+          - A V(storage_bucket) takes no O(permissions[].target). LXD has buckets only on a pool of the driver C(cephobject), which
+            is not local to a member, so a bucket has no cluster member and LXD finds no bucket for a URL with C(target).
         type: str
         version_added: "0.3.0"
       fingerprint:

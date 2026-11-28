@@ -353,6 +353,127 @@
           - bp3_result is failed
           - "'Could not resolve permission URLs' in bp3_result.msg"
 
+    # BP5 and BP6 run before BP4, because BP4 deletes the bucket.
+    # LXD 6.10.2 has buckets only on a cephobject pool. No member owns such a bucket: its location is empty, also in a cluster.
+    # So the URL of a bucket has no target, and the entity type storage_bucket has no field target.
+    - name: "BP5: read the bucket"
+      ansible.builtin.uri:
+        url: "{{ lxd_url }}/1.0/storage-pools/{{ pool }}/buckets/{{ perm_bucket }}?project={{ perm_prj }}"
+        status_code: [200]
+      register: bp5_bucket
+      retries: 3
+      delay: 2
+      until: bp5_bucket is not failed
+
+    - name: "BP5: the same permission with the URL of the bucket and a cluster member as target"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ perm_grp }}"
+        permissions:
+          - {entity_type: storage_bucket, url: "{{ perm_bucket_url }}&target={{ lxd_members[0] }}", entitlement: can_view}
+        permissions_mode: merge
+      register: bp5_url
+      ignore_errors: true
+
+    - name: "BP5: the same permission by fields with target"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ perm_grp }}"
+        permissions:
+          - entity_type: storage_bucket
+            pool: "{{ pool }}"
+            name: "{{ perm_bucket }}"
+            project: "{{ perm_prj }}"
+            target: "{{ lxd_members[0] }}"
+            entitlement: can_view
+        permissions_mode: merge
+      register: bp5_fields
+      ignore_errors: true
+
+    - name: "BP5: read the server"
+      ansible.builtin.uri:
+        url: "{{ lxd_url }}/1.0/auth/groups/{{ perm_grp }}"
+        status_code: [200]
+      register: bp5_server
+      retries: 3
+      delay: 2
+      until: bp5_server is not failed
+
+    - name: "BP5: log the refusals"
+      ansible.builtin.debug:
+        msg: >-
+          LXDTEST-FACT bucket target member={{ lxd_members[0] }} location={{ bp5_bucket.json.metadata.location | to_json }}
+          url={{ bp5_url.msg | default('') | to_json }} fields={{ bp5_fields.msg | default('') | to_json }}
+
+    - name: "BP5: the bucket has no member, LXD finds no bucket for a URL with target, the module refuses the field, and the group is as before"
+      ansible.builtin.assert:
+        that:
+          - lxd_members | length > 0
+          - bp5_bucket.json.metadata.location == ''
+          - bp5_url is failed
+          - "'Could not resolve permission URLs' in bp5_url.msg"
+          - bp5_fields is failed
+          - "'entity type storage_bucket does not take target. It takes: pool, name, project.' in bp5_fields.msg"
+          - bp5_server.json.metadata.permissions | sort(attribute='url') == bp1_server.json.metadata.permissions | sort(attribute='url')
+
+    # LXD returns the URL of the bucket in the form in which it accepts it. So a later task can send the group back.
+    - name: "BP6: a later task adds a permission that has nothing to do with the bucket"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ perm_grp }}"
+        permissions:
+          - {entity_type: server, entitlement: viewer}
+        permissions_mode: merge
+      register: bp6_add
+
+    - name: "BP6: read the server"
+      ansible.builtin.uri:
+        url: "{{ lxd_url }}/1.0/auth/groups/{{ perm_grp }}"
+        status_code: [200]
+      register: bp6_server
+      retries: 3
+      delay: 2
+      until: bp6_server is not failed
+
+    - name: "BP6: the same task again"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ perm_grp }}"
+        permissions:
+          - {entity_type: server, entitlement: viewer}
+        permissions_mode: merge
+      register: bp6_again
+
+    - name: "BP6: the three permissions in exact mode"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ perm_grp }}"
+        permissions: "{{ perm_fields + [{'entity_type': 'server', 'entitlement': 'viewer'}] }}"
+      register: bp6_exact
+
+    - name: "BP6: a change of the description alone sends the group back with its permissions"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ perm_grp }}"
+        description: bucket group
+        permissions_mode: merge
+      register: bp6_description
+
+    - name: "BP6: take the server permission away again"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ perm_grp }}"
+        description: ""
+        permissions: "{{ perm_fields }}"
+      register: bp6_back
+
+    - name: "BP6: the group got the new permission and kept the permission on the bucket, and each later task did what it said"
+      ansible.builtin.assert:
+        that:
+          - bp6_add is changed
+          - bp6_server.json.metadata.permissions | map(attribute='url') | sort == ['/1.0'] + perm_urls
+          - bp6_server.json.metadata.permissions | selectattr('entity_type', 'equalto', 'storage_bucket') | map(attribute='url') | list == [perm_bucket_url]
+          - bp6_again is not changed
+          - bp6_exact is not changed
+          - bp6_description is changed
+          - bp6_description.group.description == 'bucket group'
+          - bp6_description.group.permissions | map(attribute='url') | sort == ['/1.0'] + perm_urls
+          - bp6_back is changed
+          - bp6_back.group.permissions | map(attribute='url') | sort == perm_urls
+
     - name: "BP4: delete the bucket of the project"
       smcavoy.lxd.lxd_storage_bucket:
         pool: "{{ pool }}"
