@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 
-import yaml
+import yaml  # type: ignore[import-untyped]
 
 from ansible_collections.smcavoy.lxd.plugins.modules import lxd_auth_identity
 
