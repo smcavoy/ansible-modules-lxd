@@ -1,0 +1,12 @@
+---
+bugfixes:
+  - >-
+    lxd_instance - ``allow_restart`` knew only two errors of LXD for a change that needs a restart. It now knows the errors
+    of LXD 6.10.2 for a virtual machine (a config key outside the live-update list, CPU pinning, more ``limits.memory``
+    than at the start, ``limits.memory`` with huge pages, no free PCIe port) and for a device that cannot hot-plug, also
+    in a container (for example an ``ipvlan`` NIC). Without ``allow_restart``, the failure message names the key or the
+    device and now ends with the error of LXD.
+  - >-
+    lxd_instance_device - ``allow_restart`` restarted the instance for each error of LXD with the word ``running``,
+    ``live`` or ``hotplug`` in it, also for an error that a restart cannot cure. It now uses the same list of errors as
+    lxd_instance.

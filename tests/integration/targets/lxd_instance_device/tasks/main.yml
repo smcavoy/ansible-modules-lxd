@@ -21,6 +21,8 @@
     ct: "t-{{ lxd_run_id }}-dev"
     prof: "t-{{ lxd_run_id }}-devprof"
     ct_url: "{{ lxd_url }}/1.0/instances/{{ ct }}"
+    # A bridge of its own as the parent of the ipvlan NIC: a NIC on lxdbr0 would collide with eth0 at the start.
+    ipv_net: "t-{{ lxd_run_id }}-dvi"
     proxy:
       type: proxy
       listen: tcp:0.0.0.0:8080
@@ -181,6 +183,98 @@
           - c9_missing is failed
           - "'not found' in c9_missing.msg"
 
+    # LXD 6.10.2 cannot add an ipvlan NIC to a running container, and cannot remove it:
+    # Failed adding device "ipv": Device cannot be added when instance is running
+    - name: "DV4: a bridge as the parent of an ipvlan NIC"
+      smcavoy.lxd.lxd_network:
+        name: "{{ ipv_net }}"
+        config:
+          ipv4.address: none
+          ipv6.address: none
+    - name: "DV4: add an ipvlan NIC to the running container, without allow_restart"
+      smcavoy.lxd.lxd_instance_device:
+        instance: "{{ ct }}"
+        name: ipv
+        properties:
+          type: nic
+          nictype: ipvlan
+          parent: "{{ ipv_net }}"
+      register: dv4_result
+      ignore_errors: true
+    - name: "DV4: the same with allow_restart"
+      smcavoy.lxd.lxd_instance_device:
+        instance: "{{ ct }}"
+        name: ipv
+        properties:
+          type: nic
+          nictype: ipvlan
+          parent: "{{ ipv_net }}"
+        allow_restart: true
+      register: dv4_restart
+    - name: "DV4: read the instance"
+      ansible.builtin.uri:
+        url: "{{ ct_url }}"
+      register: dv4_server
+      retries: 3
+      delay: 2
+      until: dv4_server is not failed
+    - name: "DV4: the LXD error without allow_restart, and a restart with it"
+      ansible.builtin.assert:
+        that:
+          - dv4_result is failed
+          - "'Device cannot be added when instance is running' in dv4_result.msg"
+          - dv4_restart is changed
+          - dv4_restart.restarted
+          - dv4_server.json.metadata.status == 'Running'
+          - dv4_server.json.metadata.devices.ipv.nictype == 'ipvlan'
+
+    - name: "DV5: read the state before a device that LXD refuses in each run state"
+      ansible.builtin.uri:
+        url: "{{ ct_url }}/state"
+      register: dv5_before
+      retries: 3
+      delay: 2
+      until: dv5_before is not failed
+    # The name of the device holds "live": the module must read the error of LXD, not single words of it.
+    - name: "DV5: a disk with a source that does not exist, with allow_restart"
+      smcavoy.lxd.lxd_instance_device:
+        instance: "{{ ct }}"
+        name: live-data
+        properties:
+          type: disk
+          source: "/t-{{ lxd_run_id }}-no-such-dir"
+          path: /mnt/none
+        allow_restart: true
+      register: dv5_result
+      ignore_errors: true
+    - name: "DV5: read the state after it"
+      ansible.builtin.uri:
+        url: "{{ ct_url }}/state"
+      register: dv5_after
+      retries: 3
+      delay: 2
+      until: dv5_after is not failed
+    - name: "DV5: the LXD error, and no restart for an error that a restart cannot cure"
+      ansible.builtin.assert:
+        that:
+          - dv5_result is failed
+          - "'Missing source path' in dv5_result.msg"
+          - dv5_after.json.metadata.status == 'Running'
+          - dv5_after.json.metadata.pid == dv5_before.json.metadata.pid
+
+    - name: "DV6: remove the ipvlan NIC with allow_restart"
+      smcavoy.lxd.lxd_instance_device:
+        instance: "{{ ct }}"
+        name: ipv
+        state: absent
+        allow_restart: true
+      register: dv6_result
+    - name: "DV6: the module restarted the container to remove the device"
+      ansible.builtin.assert:
+        that:
+          - dv6_result is changed
+          - dv6_result.restarted
+
     - name: "C10: check mode predicts a delete"
       smcavoy.lxd.lxd_instance_device:
         instance: "{{ ct }}"
@@ -228,5 +322,11 @@
     - name: Remove the profile
       smcavoy.lxd.lxd_profile:
         name: "{{ prof }}"
+        state: absent
+      failed_when: false
+
+    - name: Remove the bridge of the ipvlan NIC
+      smcavoy.lxd.lxd_network:
+        name: "{{ ipv_net }}"
         state: absent
       failed_when: false

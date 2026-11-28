@@ -53,6 +53,8 @@ options:
   allow_restart:
     description:
       - Restart the instance when LXD cannot add, change, or remove the device while the instance runs.
+      - The module restarts the instance only for an error of LXD that a restart can cure, for example
+        C(Device cannot be added when instance is running). Any other error fails the task and the instance runs on.
       - The module stops the instance, writes the change, and starts the instance. If LXD refuses the change on the stopped
         instance too, the module starts the instance again and fails with the error of LXD. The message says whether the
         instance runs.
@@ -106,19 +108,16 @@ restarted:
   sample: false
 """
 
-import re
 import typing as t
 
 from ansible_collections.smcavoy.lxd.plugins.module_utils._client import LXDClientError, api_path
 from ansible_collections.smcavoy.lxd.plugins.module_utils._config import normalize_device
 from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModule
-from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import ephemeral_refusal, write_stopped
+from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import ephemeral_refusal, live_refusal, write_stopped
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
 
-# Wordings of LXD errors for a device that cannot change while the instance runs.
-LIVE_ERROR_RE = re.compile(r"running|hot.?plug|live|while the instance", re.IGNORECASE)
 # A frozen instance, and one that its guest marked as ready, also run.
 RUN_STATUSES = ("Running", "Ready", "Frozen")
 PUT_FIELDS = ("architecture", "config", "devices", "profiles", "ephemeral", "description")
@@ -151,7 +150,7 @@ class DeviceModule:
         try:
             self.mod.client.write("PUT", self.path, query=self.mod.query(), body=body, etag=etag)
         except LXDClientError as exc:
-            if not (self.mod.params["allow_restart"] and instance.get("status") in RUN_STATUSES and LIVE_ERROR_RE.search(exc.message)):
+            if not (self.mod.params["allow_restart"] and instance.get("status") in RUN_STATUSES and live_refusal(exc.message)):
                 raise
             if instance.get("ephemeral"):
                 self.mod.fail(f"{exc.message}. {ephemeral_refusal(self.instance)}")

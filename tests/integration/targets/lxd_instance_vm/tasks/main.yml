@@ -1,0 +1,162 @@
+# Goal: lxd_instance runs a virtual machine, and restarts it only for a change that LXD refuses while the machine runs.
+---
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+- name: Run the lxd_instance tests on a virtual machine
+  module_defaults:
+    group/smcavoy.lxd.lxd:
+      url: "{{ lxd_url }}"
+      client_cert: "{{ lxd_client_cert }}"
+      client_key: "{{ lxd_client_key }}"
+      server_cert: "{{ lxd_server_cert }}"
+    ansible.builtin.uri:
+      client_cert: "{{ lxd_client_cert }}"
+      client_key: "{{ lxd_client_key }}"
+      ca_path: "{{ lxd_server_cert }}"
+      body_format: json
+      status_code: [200, 404]
+  vars:
+    vm: "t-{{ lxd_run_id }}-vm"
+    vm_url: "{{ lxd_url }}/1.0/instances/t-{{ lxd_run_id }}-vm"
+    vm_image: "t-{{ lxd_run_id }}/alpine-vm"
+  block:
+    - name: Upload the split VM image
+      smcavoy.lxd.lxd_image:
+        aliases:
+          - name: "{{ vm_image }}"
+        source:
+          metadata_path: "{{ lxd_image_vm_meta }}"
+          rootfs_path: "{{ lxd_image_vm_rootfs }}"
+          image_type: virtual-machine
+
+    # The machine is small: the sandbox has 3 GiB of memory. The Alpine image has no signed boot loader.
+    - name: "IN10: create and start a VM, and wait for its agent"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ vm }}"
+        type: virtual-machine
+        source:
+          image: "{{ vm_image }}"
+        config:
+          boot.mode: uefi-nosecureboot
+          limits.cpu: 1
+          limits.memory: 384MiB
+        wait_for:
+          - type: agent
+      register: in10_result
+    - name: "IN10: the VM runs and its agent answers"
+      ansible.builtin.assert:
+        that:
+          - in10_result is changed
+          - in10_result.instance.type == 'virtual-machine'
+          - in10_result.instance.status == 'Running'
+          - in10_result.instance.state.processes > 0
+
+    # LXD 6.10.2: Failed updating memory limit: Cannot increase memory size beyond boot time size when VM is running
+    - name: "IN11: more memory than the VM started with, without allow_restart"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ vm }}"
+        config:
+          limits.memory: 512MiB
+      register: in11_result
+      ignore_errors: true
+    # LXD 6.10.2: Key "migration.stateful" cannot be updated when VM is running
+    - name: "IN11: a key that LXD does not change on a running VM, without allow_restart"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ vm }}"
+        config:
+          migration.stateful: true
+      register: in11_key
+      ignore_errors: true
+    - name: "IN11: read the server"
+      ansible.builtin.uri:
+        url: "{{ vm_url }}"
+      register: in11_server
+      retries: 3
+      delay: 2
+      until: in11_server is not failed
+    - name: "IN11: each task fails and names the key, and the VM runs on as it was"
+      ansible.builtin.assert:
+        that:
+          - in11_result is failed
+          - "'LXD cannot apply limits.memory while the instance runs. Set allow_restart.' in in11_result.msg"
+          - "'beyond boot time size' in in11_result.msg"
+          - in11_key is failed
+          - "'LXD cannot apply migration.stateful while the instance runs. Set allow_restart.' in in11_key.msg"
+          - in11_server.json.metadata.status == 'Running'
+          - in11_server.json.metadata.config['limits.memory'] == '384MiB'
+          - "'migration.stateful' not in in11_server.json.metadata.config"
+
+    - name: "IN18: read the state before a wrong value"
+      ansible.builtin.uri:
+        url: "{{ vm_url }}/state"
+      register: in18_before
+      retries: 3
+      delay: 2
+      until: in18_before is not failed
+    - name: "IN18: a wrong value with allow_restart"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ vm }}"
+        config:
+          limits.memory: lots
+        allow_restart: true
+      register: in18_result
+      ignore_errors: true
+    - name: "IN18: read the state after the wrong value"
+      ansible.builtin.uri:
+        url: "{{ vm_url }}/state"
+      register: in18_after
+      retries: 3
+      delay: 2
+      until: in18_after is not failed
+    - name: "IN18: the LXD error, and no restart for an error that a restart cannot cure"
+      ansible.builtin.assert:
+        that:
+          - in18_result is failed
+          - "'Invalid config' in in18_result.msg"
+          - in18_after.json.metadata.status == 'Running'
+          - in18_after.json.metadata.pid == in18_before.json.metadata.pid
+
+    # force: the stop does not wait for the guest. A clean stop of a VM that has just started can take longer than stop_timeout.
+    - name: "IN12: more memory with allow_restart"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ vm }}"
+        config:
+          limits.memory: 512MiB
+        allow_restart: true
+        force: true
+        wait_for:
+          - type: agent
+      register: in12_result
+    - name: "IN12: run it again"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ vm }}"
+        config:
+          limits.memory: 512MiB
+        allow_restart: true
+        force: true
+      register: in12_again
+    - name: "IN12: the module restarted the VM for the change, and only once"
+      ansible.builtin.assert:
+        that:
+          - in12_result is changed
+          - in12_result.restarted
+          - in12_result.instance.status == 'Running'
+          - in12_result.instance.config['limits.memory'] == '512MiB'
+          - in12_result.instance.state.pid != in18_after.json.metadata.pid
+          - in12_again is not changed
+          - not in12_again.restarted
+  always:
+    - name: Remove the VM
+      smcavoy.lxd.lxd_instance:
+        name: "{{ vm }}"
+        state: absent
+        force: true
+      failed_when: false
+    - name: Remove the VM image
+      smcavoy.lxd.lxd_image:
+        aliases:
+          - name: "{{ vm_image }}"
+        state: absent
+      failed_when: false
