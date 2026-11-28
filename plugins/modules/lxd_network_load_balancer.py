@@ -35,6 +35,7 @@ options:
   listen_address:
     description:
       - The external IP address of the load balancer.
+      - The module refuses the unspecified address (V(0.0.0.0) or V(::)). LXD reads it as a request to allocate an address.
     type: str
     required: true
   state:
@@ -170,6 +171,7 @@ load_balancer:
         description: ""
 """
 
+import ipaddress
 import typing as t
 
 from ansible_collections.smcavoy.lxd.plugins.module_utils._client import api_path
@@ -181,6 +183,14 @@ if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
 
 FIELDS = ("description", "config", "backends", "ports")
+
+
+def is_unspecified(address: t.Any) -> bool:
+    """Tell whether a value is the unspecified address, C(0.0.0.0) or C(::) in any spelling."""
+    try:
+        return ipaddress.ip_address(str(address).strip()).is_unspecified
+    except ValueError:
+        return False
 
 
 def normalize_backend(backend: t.Mapping[str, t.Any]) -> dict[str, str]:
@@ -225,9 +235,19 @@ class LoadBalancerModule:
         params = mod.params
         # LXD stores the canonical form of the address. The path of the load balancer must have that form too.
         params["listen_address"] = canonical_ip(params["listen_address"])
+        self.check_listen_address()
         self.collection = api_path("networks", params["network"], "load-balancers")
         self.path = api_path("networks", params["network"], "load-balancers", params["listen_address"])
         self.check_ports()
+
+    def check_listen_address(self) -> None:
+        """Refuse the unspecified address."""
+        address = self.mod.params["listen_address"]
+        if is_unspecified(address):
+            self.mod.fail(
+                f"listen_address {address} is the unspecified address. LXD reads it as a request to allocate a listen address,"
+                " so the load balancer gets another address than the task names. Give the listen address itself."
+            )
 
     def check_ports(self) -> None:
         """Fail early on a port rule that names an unknown backend, or that has both a backend and a pool."""
