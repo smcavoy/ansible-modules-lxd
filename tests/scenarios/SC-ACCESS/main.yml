@@ -68,7 +68,7 @@
 
         - name: "SC-ACCESS 5: trust the user certificate in that group"
           smcavoy.lxd.lxd_auth_identity:
-            type: tls
+            authentication_method: tls
             name: "{{ acc_identity }}"
             certificate: "{{ lookup('ansible.builtin.file', acc_dir ~ '/user.crt') }}"
             groups:
@@ -124,7 +124,7 @@
 
         - name: "SC-ACCESS 11: a second run of the setup makes no change"
           smcavoy.lxd.lxd_auth_identity:
-            type: tls
+            authentication_method: tls
             name: "{{ acc_identity }}"
             certificate: "{{ lookup('ansible.builtin.file', acc_dir ~ '/user.crt') }}"
             groups:
@@ -139,7 +139,7 @@
       always:
         - name: Remove the identity
           smcavoy.lxd.lxd_auth_identity:
-            type: tls
+            authentication_method: tls
             name: "{{ acc_identity }}"
             state: absent
           failed_when: false

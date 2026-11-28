@@ -38,7 +38,7 @@
         name: "{{ idn_grp }}"
     - name: "C1: check mode predicts a create"
       smcavoy.lxd.lxd_auth_identity:
-        type: "tls"
+        authentication_method: "tls"
         name: "{{ idn }}"
         certificate: "{{ lookup('ansible.builtin.file', idn_dir ~ '/user.crt') }}"
         groups:
@@ -59,7 +59,7 @@
           - c1_server.status == 404
     - name: "C2: create"
       smcavoy.lxd.lxd_auth_identity:
-        type: "tls"
+        authentication_method: "tls"
         name: "{{ idn }}"
         certificate: "{{ lookup('ansible.builtin.file', idn_dir ~ '/user.crt') }}"
         groups:
@@ -80,7 +80,7 @@
           - c2_server.json.metadata.groups == [idn_grp]
     - name: "C3: run C2 again"
       smcavoy.lxd.lxd_auth_identity:
-        type: "tls"
+        authentication_method: "tls"
         name: "{{ idn }}"
         certificate: "{{ lookup('ansible.builtin.file', idn_dir ~ '/user.crt') }}"
         groups:
@@ -90,9 +90,38 @@
       ansible.builtin.assert:
         that:
           - c3_result is not changed
-    - name: "C4: check mode predicts an update"
+    - name: "AID6: the old option name type is an alias"
       smcavoy.lxd.lxd_auth_identity:
         type: "tls"
+        name: "{{ idn }}"
+        certificate: "{{ lookup('ansible.builtin.file', idn_dir ~ '/user.crt') }}"
+        groups:
+          - "{{ idn_grp }}"
+      register: aid6_result
+    - name: "AID6: the same result as with authentication_method, and no warning about the alias"
+      ansible.builtin.assert:
+        that:
+          - aid6_result is not changed
+          - aid6_result.identity == c3_result.identity
+          - aid6_result.identity.authentication_method == 'tls'
+          - aid6_result.identity.type == 'Client certificate'
+          - aid6_result.warnings | default([]) | select('search', 'alias') | list | length == 0
+    - name: "AID7: both names in one task"
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: "bearer"
+        type: "tls"
+        name: "{{ idn }}"
+      register: aid7_result
+    - name: "AID7: Ansible uses the value of the alias and warns"
+      ansible.builtin.assert:
+        that:
+          - aid7_result is not changed
+          - aid7_result.identity.authentication_method == 'tls'
+          - aid7_result.identity == c3_result.identity
+          - aid7_result.warnings | select('search', 'Both option authentication_method and its alias type are set') | list | length == 1
+    - name: "C4: check mode predicts an update"
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: "tls"
         name: "{{ idn }}"
         groups: []
       check_mode: true
@@ -113,7 +142,7 @@
           - c4_server.json.metadata.groups == [idn_grp]
     - name: "C5: update one option"
       smcavoy.lxd.lxd_auth_identity:
-        type: "tls"
+        authentication_method: "tls"
         name: "{{ idn }}"
         groups: []
       register: c5_result
@@ -131,7 +160,7 @@
           - c5_server.json.metadata.groups == []
     - name: "C9: bad input"
       smcavoy.lxd.lxd_auth_identity:
-        type: "tls"
+        authentication_method: "tls"
         name: "{{ idn }}-nocert"
       register: c9_result
       ignore_errors: true
@@ -142,13 +171,13 @@
           - '"certificate or pending is required" in c9_result.msg'
     - name: "AID1: a pending identity"
       smcavoy.lxd.lxd_auth_identity:
-        type: "tls"
+        authentication_method: "tls"
         name: "{{ idn }}-pending"
         pending: true
       register: aid1_result
     - name: "AID1: run it again"
       smcavoy.lxd.lxd_auth_identity:
-        type: "tls"
+        authentication_method: "tls"
         name: "{{ idn }}-pending"
         pending: true
       register: aid1b_result
@@ -164,7 +193,7 @@
           - aid1b_result.warnings | default([]) | select('search', 'applies only on create') | list | length == 0
     - name: "AID2: pending on the identity that has a certificate"
       smcavoy.lxd.lxd_auth_identity:
-        type: "tls"
+        authentication_method: "tls"
         name: "{{ idn }}"
         pending: true
       register: aid2_result
@@ -176,7 +205,7 @@
           - aid2_result.warnings | default([]) | select('search', 'pending applies only on create') | list | length == 1
     - name: "AID1: remove the pending identity"
       smcavoy.lxd.lxd_auth_identity:
-        type: "tls"
+        authentication_method: "tls"
         name: "{{ idn }}-pending"
         state: "absent"
       register: aid1c_result
@@ -186,7 +215,7 @@
           - aid1c_result is changed
     - name: "C10: check mode predicts a delete"
       smcavoy.lxd.lxd_auth_identity:
-        type: "tls"
+        authentication_method: "tls"
         name: "{{ idn }}"
         state: "absent"
       check_mode: true
@@ -205,7 +234,7 @@
           - c10_server.status == 200
     - name: "C11: delete"
       smcavoy.lxd.lxd_auth_identity:
-        type: "tls"
+        authentication_method: "tls"
         name: "{{ idn }}"
         state: "absent"
       register: c11_result
@@ -223,7 +252,7 @@
           - c11_server.status == 404
     - name: "C12: delete again"
       smcavoy.lxd.lxd_auth_identity:
-        type: "tls"
+        authentication_method: "tls"
         name: "{{ idn }}"
         state: "absent"
       register: c12_result
@@ -234,13 +263,13 @@
   always:
     - name: Remove the test object
       smcavoy.lxd.lxd_auth_identity:
-        type: "tls"
+        authentication_method: "tls"
         name: "{{ idn }}"
         state: "absent"
       failed_when: false
     - name: Remove the pending identity
       smcavoy.lxd.lxd_auth_identity:
-        type: tls
+        authentication_method: tls
         name: "{{ idn }}-pending"
         state: absent
       failed_when: false

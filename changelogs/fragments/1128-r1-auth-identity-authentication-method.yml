@@ -1,0 +1,7 @@
+---
+minor_changes:
+  - >-
+    lxd_auth_identity - the option ``type`` has the new name ``authentication_method``, which is the name of the field
+    in LXD. The values ``tls``, ``bearer`` and ``oidc`` stay. The old name ``type`` stays as an alias, so tasks continue
+    to work. The key ``type`` of the returned ``identity`` is another field of LXD (for example ``Client certificate``)
+    and does not change.

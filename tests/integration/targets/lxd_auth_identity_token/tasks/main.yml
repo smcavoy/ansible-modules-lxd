@@ -17,7 +17,7 @@
     - name: Create a bearer identity
       smcavoy.lxd.lxd_auth_identity:
         name: "{{ ident }}"
-        type: bearer
+        authentication_method: bearer
 
     - name: "IT0: check mode predicts a token"
       smcavoy.lxd.lxd_auth_identity_token:
@@ -171,6 +171,6 @@
     - name: Remove the bearer identity
       smcavoy.lxd.lxd_auth_identity:
         name: "{{ ident }}"
-        type: bearer
+        authentication_method: bearer
         state: absent
       failed_when: false
