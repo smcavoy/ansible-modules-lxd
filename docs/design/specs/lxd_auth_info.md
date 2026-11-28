@@ -26,7 +26,7 @@ Not applicable. `gather` selects the parts.
 | Option | Type | Default | Required | Rule |
 |---|---|---|---|---|
 | `gather` | list | `[current]` | no | Any of `current`, `identities`, `groups`, `identity_provider_groups`, `permissions`. |
-| `identity_type` | str | | no | Keep only identities of this method: `tls`, `bearer`, or `oidc`. |
+| `authentication_method` | str | | no | Keep only identities of this authentication method: `tls`, `bearer`, or `oidc`. Alias: `identity_type`, the name of the option before the rename. |
 | `include_effective_groups` | bool | `false` | no | Add `effective_groups` to each identity. One extra request per identity. |
 | `entity_type` | str | | no | Filter for `permissions`, for example `project` or `instance`. |
 | `project` | str | | no | Filter for `permissions`. |
@@ -84,6 +84,8 @@ Fixture: `lxd/standalone`. I1, I4, and AU1 to AU3. Skip I2 and I3, because the m
 | AU1 | `current` shows the test client. | `current.authentication_method` is `tls`. |
 | AU2 | `include_effective_groups` shows a group from a provider mapping. | The group is in `effective_groups`. |
 | AU3 | `permissions` with `entity_type: project` lists only projects. | Every item has `entity_type: project`. |
+| AU5 | The alias `identity_type` gives the same result as `authentication_method`. | Only TLS identities, and the identity of the test client is the same in both results. |
+| AU6 | Both names in one task. | Ansible uses the value of the alias `identity_type` and warns. |
 
 ## 12. Hardware exceptions
 

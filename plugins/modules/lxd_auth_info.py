@@ -31,10 +31,13 @@ options:
       identity_provider_groups: All identity provider group mappings.
       permissions: The permissions, filtered by O(entity_type) and O(project).
     default: [current]
-  identity_type:
+  authentication_method:
     description:
-      - Keep only identities with this authentication method.
+      - With V(identities) in O(gather), keep only the identities with this authentication method. The module compares it with the
+        key C(authentication_method) of each identity, not with the key C(type).
+      - The old name O(identity_type) of this option stays as an alias.
     type: str
+    aliases: ["identity_type"]
     choices: ["tls", "bearer", "oidc"]
   include_effective_groups:
     description:
@@ -62,7 +65,7 @@ EXAMPLES = r"""
 - name: List the TLS identities with their groups
   smcavoy.lxd.lxd_auth_info:
     gather: [identities]
-    identity_type: tls
+    authentication_method: tls
     include_effective_groups: true
   register: result
 """
@@ -127,7 +130,7 @@ def get_argument_spec() -> ArgumentSpecMutT:
             "default": ["current"],
             "choices": ["current", "identities", "groups", "identity_provider_groups", "permissions"],
         },
-        "identity_type": {"type": "str", "choices": ["tls", "bearer", "oidc"]},
+        "authentication_method": {"type": "str", "choices": ["tls", "bearer", "oidc"], "aliases": ["identity_type"]},
         "include_effective_groups": {"type": "bool", "default": False},
         "entity_type": {"type": "str"},
         "project": {"type": "str"},
@@ -148,8 +151,8 @@ def main() -> None:
         if "identities" in gather:
             items, _etag = mod.client.get("/1.0/auth/identities", {"recursion": 1})
             identities = [item for item in items or [] if isinstance(item, dict)]
-            if params["identity_type"]:
-                identities = [item for item in identities if item.get("authentication_method") == params["identity_type"]]
+            if params["authentication_method"]:
+                identities = [item for item in identities if item.get("authentication_method") == params["authentication_method"]]
             if params["include_effective_groups"]:
                 if mod.client.missing_extensions(["access_management_identity_effective_groups"]):
                     mod.fail("LXD server lacks the API extension access_management_identity_effective_groups")
