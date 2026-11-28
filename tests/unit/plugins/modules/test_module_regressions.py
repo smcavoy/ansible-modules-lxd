@@ -13,6 +13,7 @@ import hashlib
 import json
 
 import pytest
+import yaml  # type: ignore[import-untyped]
 
 from ansible_collections.smcavoy.lxd.plugins.modules import (
     lxd_auth_group,
@@ -209,6 +210,28 @@ def test_device_change_restarts_an_instance_in_each_run_status(web, run, status)
     assert result["changed"] is True
     assert web.get("/1.0/instances/web")["devices"]["data"]["path"] == "/data"
     assert web.get("/1.0/instances/web")["status"] == "Running"
+
+
+def test_device_returns_the_instance_name_as_instance_name(web, run):
+    # Before: the key was instance, which is the instance object (a dictionary) in lxd_instance and lxd_instance_rebuild.
+    web.get("/1.0/instances/web")["status"] = "Stopped"
+    args = {"instance": "web", "name": "data", "properties": {"type": "disk", "path": "/data", "source": "/srv/data"}}
+    absent = {"instance": "web", "name": "data", "state": "absent"}
+    results = [
+        run(lxd_instance_device, absent),
+        run(lxd_instance_device, args, check_mode=True),
+        run(lxd_instance_device, args),
+        run(lxd_instance_device, args),
+        run(lxd_instance_device, absent, check_mode=True),
+        run(lxd_instance_device, absent),
+    ]
+    assert [result.get("changed") for result in results] == [False, True, True, False, True, True], results
+    for result in results:
+        assert result["instance_name"] == "web", result
+        assert "instance" not in result, result
+    returns = yaml.safe_load(lxd_instance_device.RETURN)
+    assert "instance" not in returns
+    assert returns["instance_name"]["type"] == "str" and returns["instance_name"]["returned"] == "always"
 
 
 # ----------------------------------------------------------------------

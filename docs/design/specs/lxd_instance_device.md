@@ -63,10 +63,10 @@ The diff holds the one device.
 | Key | Type | Rule |
 |---|---|---|
 | `device` | dict | The device after the change. `null` after a delete. |
-| `instance` | str | The instance name. |
+| `instance_name` | str | The instance name, a copy of the option `instance`. Not `instance`: that key is the instance object in `lxd_instance` and `lxd_instance_rebuild`. |
 
 ```yaml
-instance: web1
+instance_name: web1
 device:
   type: proxy
   listen: tcp:0.0.0.0:8080

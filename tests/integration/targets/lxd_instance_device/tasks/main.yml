@@ -98,10 +98,15 @@
       ansible.builtin.assert:
         that:
           - c1_result is changed
+          - c1_result.instance_name == ct
           - "'http' not in c1_server.json.metadata.devices"
           - c2_result is changed
           - c2_result.device.listen == 'tcp:0.0.0.0:8080'
+          - c2_result.instance_name == ct
+          - c2_result.instance is not defined
           - c3_result is not changed
+          - c3_result.instance_name == ct
+          - c3_result.instance is not defined
           - dv1_page.content == 'device-test\n'
 
     - name: "DV2: another task adds a second device"
@@ -308,6 +313,10 @@
           - c10_result is changed
           - c11_result is changed
           - c11_result.device is none
+          - c11_result.instance_name == ct
+          - c11_result.instance is not defined
+          - c12_result.instance_name == ct
+          - c12_result.instance is not defined
           - "'http' not in c11_server.json.metadata.devices"
           - c11_server.json.metadata.devices.scratch is defined
           - c12_result is not changed
