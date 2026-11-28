@@ -317,6 +317,7 @@ On a standalone server, fail if the task sets `member_config`.
 - Every resource module supports diff mode. `before` and `after` hold only managed fields.
 - Each resource module returns the resource after the change, under a key named after the resource.
   Example: `lxd_network` returns `network`.
+  The module guide, section 8.8, has the rule for the name and the list of the keys.
 - In check mode, return the predicted object.
 - When `state: absent`, return the object as `None` and a `changed` flag.
 - An info module returns a list under the plural key, for example `networks`. A missing `name` gives an empty list, not a failure.
