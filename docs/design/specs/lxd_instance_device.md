@@ -44,7 +44,8 @@ None. The module compares only the one device.
 
 The module sends back every other field as it read it. On `412`, it reads again and applies only its device. Rule R3.
 A device with the same name in a profile does not count. An instance device overrides it.
-With `allow_restart: true`, the restart rule in the `lxd_instance` spec applies.
+With `allow_restart: true`, the restart rule in the `lxd_instance` spec applies, also for a write that fails on the
+stopped instance and for an ephemeral instance.
 
 ### `absent`
 

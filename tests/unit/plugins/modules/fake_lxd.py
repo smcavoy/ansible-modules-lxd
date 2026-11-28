@@ -58,6 +58,12 @@ class FakeLXD:
         self.next_token_expires_at = ""
         # Instances whose devices LXD changes only while they are stopped.
         self.cold_only: set[str] = set()
+        # Instances that refuse a change of config or devices while they run: name -> the error text of LXD.
+        self.live_refusals: dict[str, str] = {}
+        # Instances that refuse a change of config or devices also while they are stopped: name -> the error text.
+        self.stopped_refusals: dict[str, str] = {}
+        # Instances that do not start: name -> the error text.
+        self.start_errors: dict[str, str] = {}
         # Instances that do not stop without force, as a hung guest.
         self.stuck: set[str] = set()
         # Files in instances: (project, instance, path) -> {"type", "uid", "gid", "mode", "content"}.
@@ -217,10 +223,10 @@ class FakeLXD:
                 return self.error(400, "Instance must be stopped to be rebuilt")
             inst["rebuilt_from"] = (body or {}).get("source")
             return self.done()
-        if len(parts) == 4 and parts[2] == "instances" and method == "PUT" and parts[3] in self.cold_only:
-            inst = self.get(path, project)
-            if inst is not None and inst.get("status") != "Stopped" and (body or {}).get("devices") != inst.get("devices"):
-                return self.error(400, "Device cannot be changed when instance is running")
+        if len(parts) == 4 and parts[2] == "instances" and method == "PUT":
+            refusal = self.instance_put_refusal(parts[3], self.get(path, project), body or {})
+            if refusal:
+                return self.error(400, refusal)
         if len(parts) == 7 and parts[2:5] == ["auth", "identities", "bearer"] and parts[6] == "token":
             return self.identity_token(method, "/".join(parts[:6]), body)
         if len(parts) == 8 and parts[2] == "storage-pools" and parts[4] == "volumes" and parts[7] == "state" and method == "GET":
@@ -587,6 +593,24 @@ class FakeLXD:
 
     ACTIONS = {"start": "Running", "stop": "Stopped", "restart": "Running", "freeze": "Frozen", "unfreeze": "Running"}
 
+    def instance_put_refusal(self, name: str, inst: dict[str, t.Any] | None, body: dict[str, t.Any]) -> str | None:
+        """Return the error text of LXD for a PUT that it refuses in the run state of the instance, or None."""
+        if inst is None:
+            return None
+        devices_change = body.get("devices") != inst.get("devices")
+        if not devices_change and body.get("config") == inst.get("config"):
+            return None
+        if inst.get("status") == "Stopped":
+            return self.stopped_refusals.get(name)
+        if name in self.cold_only and devices_change:
+            # LXD 6.10.2, seen live for a device that cannot hot-plug. The fake names the first device that differs.
+            old, new = inst.get("devices") or {}, body.get("devices") or {}
+            device = sorted(key for key in set(old) | set(new) if old.get(key) != new.get(key))[0]
+            if device in old:
+                return f'Failed removing device "{device}": Device cannot be removed when instance is running'
+            return f'Failed adding device "{device}": Device cannot be added when instance is running'
+        return self.live_refusals.get(name)
+
     def instance_state(self, method: str, path: str, project: str | None, body: t.Any) -> LXDResponse:
         inst = self.get(path, project)
         if inst is None:
@@ -601,6 +625,12 @@ class FakeLXD:
         if action == "restart" and inst["status"] == "Frozen" and not body.get("force"):
             # LXD 6.10.1, seen live: the restart of a frozen instance fails unless it is forced.
             return self.error(400, "Instance is not running")
+        if action == "start" and inst["name"] in self.start_errors:
+            return self.error(400, self.start_errors[inst["name"]])
+        if action == "stop" and inst.get("ephemeral"):
+            # LXD deletes an ephemeral instance when it stops.
+            del self.objects[self.key(path, project)]
+            return self.done()
         inst["status"] = self.ACTIONS[action]
         inst.setdefault("restarts", 0)
         if action == "restart":

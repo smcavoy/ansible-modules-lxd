@@ -1,0 +1,9 @@
+---
+bugfixes:
+  - >-
+    lxd_instance, lxd_instance_device - with ``allow_restart``, a change that LXD refused also on the stopped instance left
+    the instance stopped. The module now starts the instance again and fails with the error of LXD. The failure message
+    says whether the instance runs again. When the change is written and only the start fails, the message says so.
+  - >-
+    lxd_instance, lxd_instance_device - with ``allow_restart``, the module stopped an ephemeral instance for a change, and
+    LXD deleted the instance at the stop. The module now fails and does not stop an ephemeral instance.

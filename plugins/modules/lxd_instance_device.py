@@ -53,6 +53,10 @@ options:
   allow_restart:
     description:
       - Restart the instance when LXD cannot add, change, or remove the device while the instance runs.
+      - The module stops the instance, writes the change, and starts the instance. If LXD refuses the change on the stopped
+        instance too, the module starts the instance again and fails with the error of LXD. The message says whether the
+        instance runs.
+      - The module does not restart an ephemeral instance, because LXD deletes it when it stops. The task fails.
     type: bool
     default: false
 notes:
@@ -108,6 +112,7 @@ import typing as t
 from ansible_collections.smcavoy.lxd.plugins.module_utils._client import LXDClientError, api_path
 from ansible_collections.smcavoy.lxd.plugins.module_utils._config import normalize_device
 from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModule
+from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import ephemeral_refusal, write_stopped
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
@@ -148,15 +153,24 @@ class DeviceModule:
         except LXDClientError as exc:
             if not (self.mod.params["allow_restart"] and instance.get("status") in RUN_STATUSES and LIVE_ERROR_RE.search(exc.message)):
                 raise
+            if instance.get("ephemeral"):
+                self.mod.fail(f"{exc.message}. {ephemeral_refusal(self.instance)}")
             state_path = api_path("instances", self.instance, "state")
             self.mod.client.write("PUT", state_path, query=self.mod.query(), body={"action": "stop", "timeout": 60})
-            fresh, fresh_etag = self.read()
-            fresh_body = {key: fresh.get(key) for key in PUT_FIELDS}
-            fresh_body["devices"] = devices
-            fresh_body["ephemeral"] = bool(fresh_body["ephemeral"])
-            self.mod.client.write("PUT", self.path, query=self.mod.query(), body=fresh_body, etag=fresh_etag)
-            self.mod.client.write("PUT", state_path, query=self.mod.query(), body={"action": "start"})
+            write_stopped(
+                self.instance,
+                lambda: self.put_fresh(devices),
+                lambda: self.mod.client.write("PUT", state_path, query=self.mod.query(), body={"action": "start"}),
+            )
             self.restarted = True
+
+    def put_fresh(self, devices: dict[str, t.Any]) -> None:
+        """Read the instance again and write it back with the new devices."""
+        fresh, etag = self.read()
+        body = {key: fresh.get(key) for key in PUT_FIELDS}
+        body["devices"] = devices
+        body["ephemeral"] = bool(body["ephemeral"])
+        self.mod.client.write("PUT", self.path, query=self.mod.query(), body=body, etag=etag)
 
     def present(self) -> None:
         """Make sure that the instance has the device with the wanted properties."""

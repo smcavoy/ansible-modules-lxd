@@ -144,6 +144,10 @@ options:
   allow_restart:
     description:
       - Restart the instance when LXD cannot apply a config change while the instance runs.
+      - The module stops the instance, writes the change, and starts the instance. If LXD refuses the change on the stopped
+        instance too, the module starts the instance again and fails with the error of LXD. The message says whether the
+        instance runs.
+      - The module does not restart an ephemeral instance, because LXD deletes it when it stops. The task fails.
     type: bool
     default: false
   wait_for:
@@ -271,6 +275,7 @@ from ansible_collections.smcavoy.lxd.plugins.module_utils._resource import (
     plan_common,
     warn_create_only,
 )
+from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import ephemeral_refusal, write_stopped
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
@@ -449,13 +454,18 @@ class InstanceModule:
             key = match.group(1) or match.group(2)
             if not params["allow_restart"]:
                 self.mod.fail(f"LXD cannot apply {key} while the instance runs. Set allow_restart.")
+            if current.get("ephemeral"):
+                self.mod.fail(f"LXD cannot apply {key} while the instance runs. {ephemeral_refusal(self.name)}")
             self.set_state("stop", force=params["force"])
-            fresh, fresh_etag = self.read()
-            self.mod.client.write("PUT", self.path, query=self.mod.query(), body=body, etag=fresh_etag)
-            self.set_state("start")
+            write_stopped(self.name, lambda: self.write_fresh(body), lambda: self.set_state("start"))
             self.restarted = True
         instance, _etag = self.read()
         return instance or plan.new, True
+
+    def write_fresh(self, body: dict[str, t.Any]) -> None:
+        """Send the update with the ETag of a new read."""
+        _fresh, etag = self.read()
+        self.mod.client.write("PUT", self.path, query=self.mod.query(), body=body, etag=etag)
 
     def set_state(self, action: str, force: bool = False) -> None:
         """Send one state action and wait for it."""

@@ -90,6 +90,10 @@ LXD applies most changes to a running instance live. For a VM, some keys fail wi
 With `allow_restart: true`, the module then stops the instance, sends the `PUT`, and starts it again.
 Without it, the module fails and names the key.
 
+If the `PUT` to the stopped instance fails too, the module sends `start` and fails with the error of the `PUT`.
+The message says whether the instance runs again. If only the `start` fails, the message says that the change is in place.
+The module does not stop an ephemeral instance for a change: LXD deletes an ephemeral instance when it stops.
+
 ### `restarted`
 
 | Case | Action |
@@ -154,6 +158,10 @@ restarted: false
 |---|---|
 | Absent and no `source`. | `source is required to create instance <name>` |
 | A change needs a restart, without `allow_restart`. | `LXD cannot apply <key> while the instance runs. Set allow_restart.` |
+| The write to the instance that the module stopped fails. | The LXD error, then `The module stopped instance <name> for this change and started it again: the instance runs with its old configuration.` |
+| That write fails and the start fails too. | The LXD error, then `The module stopped instance <name> for this change and could not start it again: the instance does not run. The start failed: <error>` |
+| The write works and the start fails. | The LXD error of the start, then `The module stopped instance <name> and wrote the change, but the start failed: the instance does not run.` |
+| A change needs a restart of an ephemeral instance. | `LXD cannot apply <key> while the instance runs. Instance <name> is ephemeral: LXD deletes it when it stops, so the module does not restart it for this change.` |
 | `wait_for` does not pass in time. | `instance <name> did not reach <condition> in <n> seconds` |
 | A stop does not finish in `stop_timeout`. | `instance <name> did not stop in <n> seconds. Set force to force the stop.` |
 | A start on an evacuated member. | The LXD error `Cluster member is evacuated` |
