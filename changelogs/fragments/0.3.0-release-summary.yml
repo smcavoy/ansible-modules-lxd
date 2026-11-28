@@ -1,5 +1,0 @@
----
-release_summary: >-
-  This release adds permissions by fields to lxd_auth_group, gives two return values and two options a new name
-  (the old option names stay as aliases), and has fixes from the reviews of the modules against LXD 6.10.2.
-  Six changes can break a task that runs with 0.2.0: see the breaking changes.

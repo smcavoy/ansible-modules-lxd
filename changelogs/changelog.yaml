@@ -410,3 +410,146 @@ releases:
     - 2-cluster-link-link-token.yml
     - sanity-shellcheck-pylint.yml
     release_date: '2026-11-22'
+  0.3.0:
+    changes:
+      breaking_changes:
+      - 'lxd_auth_group - return key ``auth_group`` -> ``group``. The old key is gone.
+        The new name agrees with ``groups`` of ``lxd_auth_info``, with the sister
+        modules (``identity``, ``identity_provider_group``) and with the LXD entity
+        type ``group``. Change the task: write ``result.group`` where it reads ``result.auth_group``.'
+      - 'lxd_instance, lxd_instance_device - a fix that can fail a task. Before: with
+        ``allow_restart``, the module stopped an ephemeral instance for a change that
+        needs a restart, and LXD deleted the instance at the stop. Now: the module
+        fails and does not stop an ephemeral instance. Change the task: create the
+        ephemeral instance again with the new settings, or make the change on an instance
+        that is not ephemeral.'
+      - 'lxd_instance_device - a fix that can fail a task. Before: with ``allow_restart``,
+        the module restarted the instance for each error of LXD with the word ``running``,
+        ``live`` or ``hotplug`` in it, also for an error that a restart cannot cure.
+        Now: it restarts the instance only for the errors that lxd_instance knows
+        as "needs a restart", and fails with the error of LXD for each other error.
+        Change the task: correct what the error of LXD names. If the change does need
+        a stopped instance, stop the instance in a task before and start it after.'
+      - 'lxd_instance_device - return key ``instance`` -> ``instance_name`` (the instance
+        name, a string). The old key is gone. In ``lxd_instance`` and ``lxd_instance_rebuild``
+        the key ``instance`` is the instance object, a dictionary. Change the task:
+        write ``result.instance_name`` where it reads ``result.instance``. The option
+        ``instance`` does not change.'
+      - 'lxd_network_load_balancer - a fix that can fail a task. Before: ``listen_address``
+        ``0.0.0.0`` or ``::`` passed. LXD reads that address as a request to allocate
+        a listen address, so the load balancer got another address than the task named,
+        and the next run did not find it and made one more. Now: the module fails
+        before any request, as lxd_network_forward does. Change the task: give the
+        listen address itself.'
+      - 'lxd_trust_certificate - a fix that changes a run in check mode. Before: another
+        ``type`` on an entry that exists predicted a change in check mode with no
+        warning, and a normal run then failed, because LXD refuses the change (``The
+        certificate type cannot be changed``). Now: the module uses ``type`` only
+        when it adds the entry. On an existing entry it warns, keeps the type, and
+        still applies the other options of the task. Change the task: give the type
+        that the entry has, or remove the entry and add it again with the new type.'
+      bugfixes:
+      - 'lxd_auth_group - a permission ``url`` whose entity name holds a reserved
+        character now works. LXD returns such a name with ``:``, ``@``, ``+`` and
+        ``=`` not percent-encoded, and refuses a raw ``:`` or a raw space in a request
+        for an entity of a project. Before, a task with ``%3A``, ``%40``, ``%2B``
+        or ``%3D`` in the ``url`` reported a change on each run, a raw ``:`` or a
+        raw space failed with HTTP 500, and every later change of a group that held
+        a permission on a name with ``:`` failed, because the module sent the URL
+        back as LXD had returned it. The module now compares the decoded names and
+        sends each name percent-encoded. Such a task no longer reports ``changed``
+        on each run, so a handler or a ``when: result.changed`` that depended on it
+        no longer runs. A ``/`` inside a name must still be written as ``%2F``.'
+      - lxd_auth_identity - a second run of a task with ``pending=true`` on an identity
+        that still waits for its token no longer warns that ``pending`` applies only
+        on create. The warning now comes only when the identity no longer waits.
+      - lxd_auth_identity - the documentation now says that the return value ``join_token``
+        is a secret, and the example sets ``no_log`` on the task, as the other modules
+        that return a token do.
+      - 'lxd_cluster - ``state: joined`` no longer fails a join that worked when the
+        connection breaks in the wait for the join operation. A server that joins
+        a cluster drops connections and changes its certificate. After such a break
+        the module reads the cluster state again: it reports the change when the server
+        is a member with the name of the task, and fails with the error of the join
+        when it is not. The read of the cluster state after a join now gets the same
+        retries as the other reads.'
+      - lxd_cluster_link - a run that confirms a pending ``public`` link with ``fingerprint``
+        now returns ``pending``, as the documentation says for each run with ``state=present``.
+        In check mode, a run that confirms the link predicts ``pending=false``.
+      - 'lxd_image - ``public: true`` now works with a ``project`` that has ``features.images=false``.
+        Such a project uses the images of the default project, where LXD accepts a
+        public image. Before, the module refused ``public: true`` in every project
+        other than ``default``. For a project with its own images the module still
+        fails before any change, as LXD refuses a public image there.'
+      - lxd_image - a task with a file source (``source.path``, or ``source.metadata_path``
+        and ``source.rootfs_path``) now finishes an image that an earlier run uploaded
+        and then left without its aliases, for example when an alias of the task pointed
+        to another image or the connection broke. Before, the next run uploaded the
+        files again and LXD refused them ("Image with same fingerprint already exists").
+        The module now looks for the image by the SHA-256 fingerprint of the files
+        before it uploads them, and only sets the missing settings and aliases. When
+        that image is a cached image of LXD, the module uses it and warns.
+      - lxd_instance - ``allow_restart`` knew only two errors of LXD for a change
+        that needs a restart. It now knows the errors of LXD 6.10.2 for a virtual
+        machine (a config key outside the live-update list, CPU pinning, more ``limits.memory``
+        than at the start, ``limits.memory`` with huge pages, no free PCIe port) and
+        for a device that cannot hot-plug, also in a container (for example an ``ipvlan``
+        NIC). Without ``allow_restart``, the failure message names the key or the
+        device and now ends with the error of LXD.
+      - lxd_instance, lxd_instance_device - with ``allow_restart``, a change that
+        LXD refused also on the stopped instance left the instance stopped. The module
+        now starts the instance again and fails with the error of LXD. The failure
+        message says whether the instance runs again. When the change is written and
+        only the start fails, the message says so.
+      - lxd_storage_pool - a second run of the task that made a pool on a block device
+        failed with "Pool source cannot be changed when not in pending state". LXD
+        replaces ``source`` after the create (the ZFS pool name, the LVM volume group
+        name, or the UUID of the Btrfs file system) and keeps the device path in ``volatile.initial_source``.
+        The module now makes no change when the task names that device. Another source
+        still goes to LXD, and LXD refuses it.
+      minor_changes:
+      - 'lxd_auth_group - a permission can name its entity with fields in place of
+        ``url``: ``name``, ``project``, ``pool``, ``volume_type``, ``target``, ``fingerprint``,
+        ``authentication_method`` and ``identifier``. The module knows the fields
+        of the 20 entity types of LXD 6.10.2 that can get a permission, makes the
+        URL, and encodes the names. It fails before any change when a required field
+        is absent, when a field does not belong to the entity type, or when the entity
+        type can get no permission. ``project`` has no default. ``url`` is no longer
+        required, stays valid for every entity type, and cannot be used together with
+        a field in one permission. Tasks that use ``url`` do not change.'
+      - 'lxd_auth_group - when LXD refuses a permission because the group cannot view
+        the project of the entity, the failure message now adds a hint: the group
+        also needs a permission that lets it view the project, for example ``can_view``
+        on the project.'
+      - lxd_auth_identity - option ``type`` -> ``authentication_method``, which is
+        the name of the field in LXD. The old name ``type`` stays as an alias, so
+        no task must change. The values ``tls``, ``bearer`` and ``oidc`` stay. The
+        key ``type`` of the returned ``identity`` is another field of LXD (for example
+        ``Client certificate``) and does not change.
+      - lxd_auth_info - option ``identity_type`` -> ``authentication_method``, the
+        same name as in ``lxd_auth_identity`` and in LXD. The old name ``identity_type``
+        stays as an alias, so no task must change. The option keeps only the identities
+        with this authentication method.
+      release_summary: 'This release adds permissions by fields to lxd_auth_group,
+        gives two return values and two options a new name (the old option names stay
+        as aliases), and has fixes from the reviews of the modules against LXD 6.10.2.
+        Six changes can break a task that runs with 0.2.0: see the breaking changes.'
+    fragments:
+    - 0.3.0-release-summary.yml
+    - 1128-auth-group-permission-fields.yml
+    - 1128-auth-group-permission-url-encoding.yml
+    - 1128-auth-group-return-group.yml
+    - 1128-auth-identity-pending-warning-and-secret.yml
+    - 1128-cluster-join-connection-break.yml
+    - 1128-cluster-link-confirm-pending.yml
+    - 1128-image-public-shared-images.yml
+    - 1128-image-upload-converges.yml
+    - 1128-l15-restart-leaves-instance-stopped.yml
+    - 1128-load-balancer-unspecified-listen-address.yml
+    - 1128-m14-storage-pool-block-source.yml
+    - 1128-m16-allow-restart-messages.yml
+    - 1128-r1-auth-identity-authentication-method.yml
+    - 1128-r2-auth-info-authentication-method.yml
+    - 1128-r3-instance-device-instance-name.yml
+    - 1128-trust-certificate-type-create-only.yml
+    release_date: '2026-11-28'

@@ -2,33 +2,78 @@
 
 **Topics**
 
-- <a href="#v0-2-0">v0\.2\.0</a>
+- <a href="#v0-3-0">v0\.3\.0</a>
     - <a href="#release-summary">Release Summary</a>
+    - <a href="#minor-changes">Minor Changes</a>
     - <a href="#breaking-changes--porting-guide">Breaking Changes / Porting Guide</a>
+    - <a href="#bugfixes">Bugfixes</a>
+- <a href="#v0-2-0">v0\.2\.0</a>
+    - <a href="#release-summary-1">Release Summary</a>
+    - <a href="#breaking-changes--porting-guide-1">Breaking Changes / Porting Guide</a>
 - <a href="#v0-1-3">v0\.1\.3</a>
     - <a href="#security-fixes">Security Fixes</a>
-    - <a href="#bugfixes">Bugfixes</a>
-- <a href="#v0-1-2">v0\.1\.2</a>
-    - <a href="#release-summary-1">Release Summary</a>
     - <a href="#bugfixes-1">Bugfixes</a>
-- <a href="#v0-1-1">v0\.1\.1</a>
+- <a href="#v0-1-2">v0\.1\.2</a>
     - <a href="#release-summary-2">Release Summary</a>
-    - <a href="#security-fixes-1">Security Fixes</a>
     - <a href="#bugfixes-2">Bugfixes</a>
-- <a href="#v0-1-0">v0\.1\.0</a>
+- <a href="#v0-1-1">v0\.1\.1</a>
     - <a href="#release-summary-3">Release Summary</a>
+    - <a href="#security-fixes-1">Security Fixes</a>
     - <a href="#bugfixes-3">Bugfixes</a>
+- <a href="#v0-1-0">v0\.1\.0</a>
+    - <a href="#release-summary-4">Release Summary</a>
+    - <a href="#bugfixes-4">Bugfixes</a>
     - <a href="#new-modules">New Modules</a>
 
-<a id="v0-2-0"></a>
-## v0\.2\.0
+<a id="v0-3-0"></a>
+## v0\.3\.0
 
 <a id="release-summary"></a>
 ### Release Summary
 
-The option <code>trust\_token</code> of <code>lxd\_cluster\_link</code> has the new name <code>link\_token</code>\. This is the first version on Ansible Galaxy\. Tested against LXD 6\.10\.1\.
+This release adds permissions by fields to lxd\_auth\_group\, gives two return values and two options a new name \(the old option names stay as aliases\)\, and has fixes from the reviews of the modules against LXD 6\.10\.2\. Six changes can break a task that runs with 0\.2\.0\: see the breaking changes\.
+
+<a id="minor-changes"></a>
+### Minor Changes
+
+* lxd\_auth\_group \- a permission can name its entity with fields in place of <code>url</code>\: <code>name</code>\, <code>project</code>\, <code>pool</code>\, <code>volume\_type</code>\, <code>target</code>\, <code>fingerprint</code>\, <code>authentication\_method</code> and <code>identifier</code>\. The module knows the fields of the 20 entity types of LXD 6\.10\.2 that can get a permission\, makes the URL\, and encodes the names\. It fails before any change when a required field is absent\, when a field does not belong to the entity type\, or when the entity type can get no permission\. <code>project</code> has no default\. <code>url</code> is no longer required\, stays valid for every entity type\, and cannot be used together with a field in one permission\. Tasks that use <code>url</code> do not change\.
+* lxd\_auth\_group \- when LXD refuses a permission because the group cannot view the project of the entity\, the failure message now adds a hint\: the group also needs a permission that lets it view the project\, for example <code>can\_view</code> on the project\.
+* lxd\_auth\_identity \- option <code>type</code> \-\> <code>authentication\_method</code>\, which is the name of the field in LXD\. The old name <code>type</code> stays as an alias\, so no task must change\. The values <code>tls</code>\, <code>bearer</code> and <code>oidc</code> stay\. The key <code>type</code> of the returned <code>identity</code> is another field of LXD \(for example <code>Client certificate</code>\) and does not change\.
+* lxd\_auth\_info \- option <code>identity\_type</code> \-\> <code>authentication\_method</code>\, the same name as in <code>lxd\_auth\_identity</code> and in LXD\. The old name <code>identity\_type</code> stays as an alias\, so no task must change\. The option keeps only the identities with this authentication method\.
 
 <a id="breaking-changes--porting-guide"></a>
+### Breaking Changes / Porting Guide
+
+* lxd\_auth\_group \- return key <code>auth\_group</code> \-\> <code>group</code>\. The old key is gone\. The new name agrees with <code>groups</code> of <code>lxd\_auth\_info</code>\, with the sister modules \(<code>identity</code>\, <code>identity\_provider\_group</code>\) and with the LXD entity type <code>group</code>\. Change the task\: write <code>result\.group</code> where it reads <code>result\.auth\_group</code>\.
+* lxd\_instance\, lxd\_instance\_device \- a fix that can fail a task\. Before\: with <code>allow\_restart</code>\, the module stopped an ephemeral instance for a change that needs a restart\, and LXD deleted the instance at the stop\. Now\: the module fails and does not stop an ephemeral instance\. Change the task\: create the ephemeral instance again with the new settings\, or make the change on an instance that is not ephemeral\.
+* lxd\_instance\_device \- a fix that can fail a task\. Before\: with <code>allow\_restart</code>\, the module restarted the instance for each error of LXD with the word <code>running</code>\, <code>live</code> or <code>hotplug</code> in it\, also for an error that a restart cannot cure\. Now\: it restarts the instance only for the errors that lxd\_instance knows as \"needs a restart\"\, and fails with the error of LXD for each other error\. Change the task\: correct what the error of LXD names\. If the change does need a stopped instance\, stop the instance in a task before and start it after\.
+* lxd\_instance\_device \- return key <code>instance</code> \-\> <code>instance\_name</code> \(the instance name\, a string\)\. The old key is gone\. In <code>lxd\_instance</code> and <code>lxd\_instance\_rebuild</code> the key <code>instance</code> is the instance object\, a dictionary\. Change the task\: write <code>result\.instance\_name</code> where it reads <code>result\.instance</code>\. The option <code>instance</code> does not change\.
+* lxd\_network\_load\_balancer \- a fix that can fail a task\. Before\: <code>listen\_address</code> <code>0\.0\.0\.0</code> or <code>\:\:</code> passed\. LXD reads that address as a request to allocate a listen address\, so the load balancer got another address than the task named\, and the next run did not find it and made one more\. Now\: the module fails before any request\, as lxd\_network\_forward does\. Change the task\: give the listen address itself\.
+* lxd\_trust\_certificate \- a fix that changes a run in check mode\. Before\: another <code>type</code> on an entry that exists predicted a change in check mode with no warning\, and a normal run then failed\, because LXD refuses the change \(<code>The certificate type cannot be changed</code>\)\. Now\: the module uses <code>type</code> only when it adds the entry\. On an existing entry it warns\, keeps the type\, and still applies the other options of the task\. Change the task\: give the type that the entry has\, or remove the entry and add it again with the new type\.
+
+<a id="bugfixes"></a>
+### Bugfixes
+
+* lxd\_auth\_group \- a permission <code>url</code> whose entity name holds a reserved character now works\. LXD returns such a name with <code>\:</code>\, <code>\@</code>\, <code>\+</code> and <code>\=</code> not percent\-encoded\, and refuses a raw <code>\:</code> or a raw space in a request for an entity of a project\. Before\, a task with <code>\%3A</code>\, <code>\%40</code>\, <code>\%2B</code> or <code>\%3D</code> in the <code>url</code> reported a change on each run\, a raw <code>\:</code> or a raw space failed with HTTP 500\, and every later change of a group that held a permission on a name with <code>\:</code> failed\, because the module sent the URL back as LXD had returned it\. The module now compares the decoded names and sends each name percent\-encoded\. Such a task no longer reports <code>changed</code> on each run\, so a handler or a <code>when\: result\.changed</code> that depended on it no longer runs\. A <code>/</code> inside a name must still be written as <code>\%2F</code>\.
+* lxd\_auth\_identity \- a second run of a task with <code>pending\=true</code> on an identity that still waits for its token no longer warns that <code>pending</code> applies only on create\. The warning now comes only when the identity no longer waits\.
+* lxd\_auth\_identity \- the documentation now says that the return value <code>join\_token</code> is a secret\, and the example sets <code>no\_log</code> on the task\, as the other modules that return a token do\.
+* lxd\_cluster \- <code>state\: joined</code> no longer fails a join that worked when the connection breaks in the wait for the join operation\. A server that joins a cluster drops connections and changes its certificate\. After such a break the module reads the cluster state again\: it reports the change when the server is a member with the name of the task\, and fails with the error of the join when it is not\. The read of the cluster state after a join now gets the same retries as the other reads\.
+* lxd\_cluster\_link \- a run that confirms a pending <code>public</code> link with <code>fingerprint</code> now returns <code>pending</code>\, as the documentation says for each run with <code>state\=present</code>\. In check mode\, a run that confirms the link predicts <code>pending\=false</code>\.
+* lxd\_image \- <code>public\: true</code> now works with a <code>project</code> that has <code>features\.images\=false</code>\. Such a project uses the images of the default project\, where LXD accepts a public image\. Before\, the module refused <code>public\: true</code> in every project other than <code>default</code>\. For a project with its own images the module still fails before any change\, as LXD refuses a public image there\.
+* lxd\_image \- a task with a file source \(<code>source\.path</code>\, or <code>source\.metadata\_path</code> and <code>source\.rootfs\_path</code>\) now finishes an image that an earlier run uploaded and then left without its aliases\, for example when an alias of the task pointed to another image or the connection broke\. Before\, the next run uploaded the files again and LXD refused them \(\"Image with same fingerprint already exists\"\)\. The module now looks for the image by the SHA\-256 fingerprint of the files before it uploads them\, and only sets the missing settings and aliases\. When that image is a cached image of LXD\, the module uses it and warns\.
+* lxd\_instance \- <code>allow\_restart</code> knew only two errors of LXD for a change that needs a restart\. It now knows the errors of LXD 6\.10\.2 for a virtual machine \(a config key outside the live\-update list\, CPU pinning\, more <code>limits\.memory</code> than at the start\, <code>limits\.memory</code> with huge pages\, no free PCIe port\) and for a device that cannot hot\-plug\, also in a container \(for example an <code>ipvlan</code> NIC\)\. Without <code>allow\_restart</code>\, the failure message names the key or the device and now ends with the error of LXD\.
+* lxd\_instance\, lxd\_instance\_device \- with <code>allow\_restart</code>\, a change that LXD refused also on the stopped instance left the instance stopped\. The module now starts the instance again and fails with the error of LXD\. The failure message says whether the instance runs again\. When the change is written and only the start fails\, the message says so\.
+* lxd\_storage\_pool \- a second run of the task that made a pool on a block device failed with \"Pool source cannot be changed when not in pending state\"\. LXD replaces <code>source</code> after the create \(the ZFS pool name\, the LVM volume group name\, or the UUID of the Btrfs file system\) and keeps the device path in <code>volatile\.initial\_source</code>\. The module now makes no change when the task names that device\. Another source still goes to LXD\, and LXD refuses it\.
+
+<a id="v0-2-0"></a>
+## v0\.2\.0
+
+<a id="release-summary-1"></a>
+### Release Summary
+
+The option <code>trust\_token</code> of <code>lxd\_cluster\_link</code> has the new name <code>link\_token</code>\. This is the first version on Ansible Galaxy\. Tested against LXD 6\.10\.1\.
+
+<a id="breaking-changes--porting-guide-1"></a>
 ### Breaking Changes / Porting Guide
 
 * lxd\_cluster\_link \- the option <code>trust\_token</code> and the return value <code>trust\_token</code> have the new name <code>link\_token</code>\. The old name hid the connection option <code>trust\_token</code>\, which adds the client certificate to the trust store of the server\; that option now works in this module as in every other module\. Change <code>trust\_token</code> to <code>link\_token</code> in tasks that activate a link\, and <code>result\.trust\_token</code> to <code>result\.link\_token</code> where a task reads the token of a pending link\. A task that still gives only <code>trust\_token</code> makes a pending link and gets a warning \([https\://github\.com/smcavoy/ansible\-modules\-lxd/pull/2](https\://github\.com/smcavoy/ansible\-modules\-lxd/pull/2)\)\.
@@ -41,7 +86,7 @@ The option <code>trust\_token</code> of <code>lxd\_cluster\_link</code> has the 
 
 * lxd\_server\_config\, lxd\_server\_info \- the modules now mask the password in the URL of <code>core\.proxy\_http</code> and <code>core\.proxy\_https</code> in the result and the diff\, for example <code>http\://user\:\*\*\*\*\*\*\*\*\@proxy\:3128</code>\. The user\, the host\, and the port stay\. <code>lxd\_server\_config</code> also names the password of the task to Ansible as a secret\, and still compares the real values\. Before\, the password was in the output\.
 
-<a id="bugfixes"></a>
+<a id="bugfixes-1"></a>
 ### Bugfixes
 
 * lxd\_cluster \- a boolean <code>value</code> in <code>join\_config</code> now goes to LXD as <code>\"true\"</code> or <code>\"false\"</code>\. Before\, <code>true</code> went as <code>\"True\"</code> and <code>false</code> as an empty string\.
@@ -57,12 +102,12 @@ The option <code>trust\_token</code> of <code>lxd\_cluster\_link</code> has the 
 <a id="v0-1-2"></a>
 ## v0\.1\.2
 
-<a id="release-summary-1"></a>
+<a id="release-summary-2"></a>
 ### Release Summary
 
 A bugfix release\. <code>lxd\_network</code> and <code>lxd\_storage\_pool</code> now fail on a network or a pool whose cluster create did not finish \(the status <code>Pending</code> or <code>Errored</code>\)\. Before\, they reported <code>ok</code> for an object that LXD cannot use\. Tested against LXD 6\.10\.1\.
 
-<a id="bugfixes-1"></a>
+<a id="bugfixes-2"></a>
 ### Bugfixes
 
 * lxd\_network\, lxd\_storage\_pool \- a network or a pool whose cluster create did not finish now fails the task\. LXD 6\.10\.1 leaves such an object with the status <code>Pending</code> \(the create stopped after the member step\) or <code>Errored</code> \(the cluster step failed\)\, and cannot use it\. Before\, the modules reported <code>ok</code>\. The message names the status and the members\, and says to remove the object with <code>state\=absent</code> and run the task again\.
@@ -70,7 +115,7 @@ A bugfix release\. <code>lxd\_network</code> and <code>lxd\_storage\_pool</code>
 <a id="v0-1-1"></a>
 ## v0\.1\.1
 
-<a id="release-summary-2"></a>
+<a id="release-summary-3"></a>
 ### Release Summary
 
 A bugfix release\. It has the fixes of a code review and the fix for file writes on a full disk\. Two tasks that reported a change on every run now fail with a clear message\, because LXD cannot do what they ask\: <code>lxd\_instance\_file</code> for a directory that exists with another owner or mode\, and <code>lxd\_image</code> with <code>expires\_at\=\"\"</code> on an image that has an expiry date\. Tested against LXD 6\.10\.1\.
@@ -81,7 +126,7 @@ A bugfix release\. It has the fixes of a code review and the fix for file writes
 * lxd\_network\, lxd\_network\_info \- the modules now mask the BGP peer passwords \(<code>bgp\.peers\.\<name\>\.password</code>\) in the result and the diff\. Before\, the password was in the output of the task\.
 * lxd\_storage\_pool\, lxd\_storage\_pool\_info \- the modules now mask the secrets of the remote storage drivers \(<code>alletra\.user\.password</code>\, <code>powerflex\.user\.password</code>\, <code>powerstore\.user\.password</code>\, <code>pure\.api\.token</code>\) in the result and the diff\.
 
-<a id="bugfixes-2"></a>
+<a id="bugfixes-3"></a>
 ### Bugfixes
 
 * lxd\_auth\_group \- a permission URL of an entity in the default project without <code>\?project\=default</code> no longer reports a change on every run\.
@@ -103,12 +148,12 @@ A bugfix release\. It has the fixes of a code review and the fix for file writes
 <a id="v0-1-0"></a>
 ## v0\.1\.0
 
-<a id="release-summary-3"></a>
+<a id="release-summary-4"></a>
 ### Release Summary
 
 The first release of <code>smcavoy\.lxd</code>\: 63 modules for the LXD 6\.10 REST API\, with no Python dependency outside ansible\-core\. Tested against LXD 6\.10\.1 on standalone servers\, clusters\, linked clusters and MicroCloud \(OVN and Ceph\)\, on ansible\-core 2\.19 to 2\.22 and Python 3\.11 to 3\.13\.
 
-<a id="bugfixes-3"></a>
+<a id="bugfixes-4"></a>
 ### Bugfixes
 
 * all modules \- <code>state\=absent</code> with a project that does not exist now fails and names the project\, instead of reporting the object as absent\. A missing parent object gives a warning\.
