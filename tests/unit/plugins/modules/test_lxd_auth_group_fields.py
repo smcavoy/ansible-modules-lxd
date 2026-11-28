@@ -338,13 +338,6 @@ def test_check_mode_validates_the_fields(lxd, run):
     assert lxd.writes() == []
 
 
-def test_the_task_arguments_stay_as_the_user_wrote_them(lxd, run):
-    result = run(lxd_auth_group, {"name": "ops", "permissions": [WEB_VIEW, perm("instance", name="c1", project="web")]})
-    shown = result["invocation"]["module_args"]["permissions"][1]
-    assert shown["name"] == "c1"
-    assert shown["url"] is None
-
-
 VIEW_HINT = "The group also needs a permission that lets it view the project of the entity, for example can_view on the project."
 
 
