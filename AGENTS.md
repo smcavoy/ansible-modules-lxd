@@ -85,6 +85,17 @@ change.
   - Each breaking change explains the migration: the old name and the new name with an arrow (for example
     "return key `auth_group` -> `group`"), and what a task must change. A renamed option that keeps the old name as
     an alias is a minor change; its entry shows old name -> new name too, and says that no task must change.
+  - `ci/check_interface.py` runs in the fast checks. It compares the options and the return values of each module
+    with the last release tag (name, type, elements, required, choices, default, aliases; return key and type; a
+    module that is gone). Each change that can break a task needs a `breaking_changes` entry that starts with the
+    module name and ` - ` and holds the name of the option or of the return key in double backquotes. An option
+    with a new name that keeps the old name as an alias is no finding, and no addition is. The limit: the check
+    finds a change of the interface only. It does not find a change of behaviour (for example a value that a module
+    now refuses). A person must find those with the test above. On GitHub Actions `ci/run-fast.sh` fetches the tags
+    and a missing tag fails; in another tree with no release tag the check prints that it is skipped.
+- A release needs a full CI run that passed: the fast checks on GitHub and the full integration run on the LXD
+  sandboxes, both green on the exact tree of the commit that gets the tag. A run on an earlier tree does not count:
+  after a rebase or any later commit, run both again.
 - Each new `ansible.builtin.uri` read in an integration target gets `retries: 3`, `delay: 2` and
   `until: <var> is not failed`: a busy test server can reset a connection. An assert must be able to fail: no
   `when` that can skip it.

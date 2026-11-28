@@ -11,6 +11,7 @@
 #   CI_PYTHON      Python version for ansible-test. Default: the version of python3.
 #   SKIP_NOX       Set to 1 to skip the antsibull-nox sessions.
 #   SKIP_TOOL_LINT Set to 1 to skip ruff and mypy of the CI code.
+#   CI_INTERFACE_ARGS  Arguments for ci/check_interface.py. Default on GitHub Actions: --require-base (no release tag fails).
 #   CI_CORES       ansible-core versions for sanity and unit tests, for example "2.20 2.21".
 #                  Each one gets its own venv. Default: the minimum of meta/runtime.yml and the newest
 #                  version that the Python of this run supports.
@@ -56,10 +57,19 @@ trap 'rm -rf "$TOOLS"; [ -n "${TMP:-}" ] && rm -rf "$TMP"' EXIT
 if [ "${SKIP_TOOL_LINT:-}" != "1" ]; then
   python3 -m venv "$TOOLS/lint" && "$TOOLS/lint/bin/pip" install -q -r ci/requirements-fast.txt
   step "$TOOLS/lint/bin/ruff" check ci tests/lxd/lxdtest
-  step env MYPYPATH=ci "$TOOLS/lint/bin/mypy" --config-file .mypy.ini ci/lxd_remote.py ci/bootstrap.py
+  step env MYPYPATH=ci "$TOOLS/lint/bin/mypy" --config-file .mypy.ini ci/lxd_remote.py ci/bootstrap.py ci/check_interface.py
   step "$TOOLS/lint/bin/mypy" --config-file .mypy.ini --platform linux --scripts-are-modules tests/lxd/lxdtest
   # Every changelog fragment must be valid. Each fix gets a fragment in changelogs/fragments.
   step "$TOOLS/lint/bin/antsibull-changelog" lint
+  # A change of an option or of a return value since the last release needs a Breaking Changes entry.
+  # The check needs the release tags. A checkout of GitHub Actions has none, so fetch them there, and fail there when
+  # no tag comes: a checkout without tags must not hide a change.
+  if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    git fetch -q --depth=1 origin "refs/tags/*:refs/tags/*" || echo "=== The fetch of the tags failed."
+    CI_INTERFACE_ARGS="${CI_INTERFACE_ARGS:---require-base}"
+  fi
+  # shellcheck disable=SC2086
+  step "$TOOLS/lint/bin/python" ci/check_interface.py ${CI_INTERFACE_ARGS:-}
 fi
 
 # Sanity and unit tests for each ansible-core version, each in its own venv. No Docker is needed.
