@@ -152,7 +152,7 @@
       ansible.builtin.assert:
         that:
           - ag2_result is changed
-          - ag2_result.auth_group.permissions | length == 3
+          - ag2_result.group.permissions | length == 3
     - name: "AG3: a permission on an entity of the default project, without the project in the URL, two times"
       smcavoy.lxd.lxd_auth_group:
         name: "{{ grp }}"

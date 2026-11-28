@@ -345,7 +345,8 @@ def test_auth_group_url_without_the_default_project_is_idempotent(lxd, run):
         result = run(lxd_auth_group, {"name": "ops", "permissions": wanted, "permissions_mode": mode})
         assert result["changed"] is False, (mode, result)
     assert lxd.writes() == []
-    assert result["auth_group"]["permissions"] == stored
+    assert result["group"]["permissions"] == stored
+    assert "auth_group" not in result
     # Another project is still a difference.
     other = [dict(wanted[1], url="/1.0/instances/c1?project=web")]
     assert run(lxd_auth_group, {"name": "ops", "permissions": other, "permissions_mode": "merge"}, check_mode=True)["changed"] is True

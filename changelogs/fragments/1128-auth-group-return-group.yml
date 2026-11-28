@@ -1,0 +1,6 @@
+breaking_changes:
+  - >-
+    lxd_auth_group - the return value ``auth_group`` has the new name ``group``. The old key is gone. The new name
+    agrees with ``groups`` of ``lxd_auth_info``, with the sister modules (``identity``, ``identity_provider_group``)
+    and with the LXD entity type ``group``. Change ``result.auth_group`` to ``result.group`` where a task reads the
+    result of this module.

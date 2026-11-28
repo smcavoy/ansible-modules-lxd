@@ -81,8 +81,8 @@
               - acc_group_result is changed
               - acc_identity_result is changed
               - acc_identity_result.identity.groups == [acc_group]
-              - acc_group_result.auth_group.permissions | length == 1
-            fail_msg: "group={{ acc_group_result.auth_group }} identity={{ acc_identity_result.identity }}"
+              - acc_group_result.group.permissions | length == 1
+            fail_msg: "group={{ acc_group_result.group }} identity={{ acc_identity_result.identity }}"
 
         - name: "SC-ACCESS 7: the user creates a profile in its project"
           smcavoy.lxd.lxd_profile:

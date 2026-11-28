@@ -64,10 +64,10 @@ The diff holds `description` and `permissions`, sorted.
 
 | Key | Type | Rule |
 |---|---|---|
-| `auth_group` | dict | The group from `GET`, with `identities` and `identity_provider_groups`. `null` after a delete. |
+| `group` | dict | The group from `GET`, with `identities` and `identity_provider_groups`. `null` after a delete. |
 
 ```yaml
-auth_group:
+group:
   name: web-operators
   description: Operators of the web project
   permissions:

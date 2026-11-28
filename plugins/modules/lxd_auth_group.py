@@ -98,7 +98,7 @@ EXAMPLES = r"""
 """
 
 RETURN = r"""
-auth_group:
+group:
   description:
     - The group after the change, as LXD returns it.
     - In check mode, the predicted group.
@@ -170,7 +170,7 @@ class AuthGroupModule:
             }
             self.mod.write("POST", api_path("auth", "groups"), body=body)
             after = {key: body[key] for key in FIELDS}
-            self.mod.exit(True, before={}, after=after, auth_group=self.final(dict(body, identities={})))
+            self.mod.exit(True, before={}, after=after, group=self.final(dict(body, identities={})))
         server = current
         current = dict(current, permissions=normalize_permissions(current.get("permissions")))
         plan = Plan(current, FIELDS)
@@ -182,19 +182,19 @@ class AuthGroupModule:
                 wanted = normalize_permissions(current["permissions"] + wanted)
             plan.set("permissions", wanted)
         if not plan.is_changed:
-            self.mod.exit(False, before=plan.before(), after=plan.after(), auth_group=server)
+            self.mod.exit(False, before=plan.before(), after=plan.after(), group=server)
         body = {"description": plan.new.get("description") or "", "permissions": plan.new.get("permissions") or []}
         self.mod.write("PUT", self.path, body=body, etag=etag)
-        self.mod.exit(True, before=plan.before(), after=plan.after(), auth_group=self.final(plan.new))
+        self.mod.exit(True, before=plan.before(), after=plan.after(), group=self.final(plan.new))
 
     def absent(self) -> None:
         """Make sure that the group does not exist."""
         current, _etag = self.read()
         if current is None:
-            self.mod.exit(False, before={}, after={}, auth_group=None)
+            self.mod.exit(False, before={}, after={}, group=None)
         self.mod.write("DELETE", self.path)
         before = {"description": current.get("description"), "permissions": normalize_permissions(current.get("permissions"))}
-        self.mod.exit(True, before=before, after={}, auth_group=None)
+        self.mod.exit(True, before=before, after={}, group=None)
 
     def final(self, predicted: dict[str, t.Any]) -> dict[str, t.Any]:
         """Return the group from the server, or the prediction in check mode."""
