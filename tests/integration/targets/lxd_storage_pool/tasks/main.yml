@@ -1,10 +1,13 @@
-# Goal: lxd_storage_pool creates, updates, and deletes a dir pool idempotently, and keeps computed keys.
+# Goal: lxd_storage_pool creates, updates, and deletes a dir pool idempotently, keeps computed keys, and makes no change to a pool on a block device.
 ---
 # Copyright (c) 2026, Sean McAvoy
 # GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+# The block device cases (B0 to B5) run commands in the sandbox VM through its host LXD (lxd_host_remote,
+# lxd_host_project), as lxd_fault_server does. lxd_host_env can set LXD_CONF for an lxc client that is not the default one.
 - name: Run the lxd_storage_pool tests
+  environment: "{{ lxd_host_env | default({}) }}"
   module_defaults:
     group/smcavoy.lxd.lxd:
       url: "{{ lxd_url }}"
@@ -20,6 +23,12 @@
   vars:
     pool: "t-{{ lxd_run_id }}-pool"
     pool_url: "{{ lxd_url }}/1.0/storage-pools/{{ pool }}"
+    in_vm: [lxc, exec, "{{ lxd_host_remote }}:{{ lxd_sandbox_name }}", --project, "{{ lxd_host_project }}", --]
+    # The sparse files of the loop devices in the sandbox VM: <blk_files>-<driver>-made.img and -other.img.
+    blk_files: "/var/tmp/t-{{ lxd_run_id }}-blk"
+    # lvm is not in the list: on a loop device, the create of its thin pool sometimes fails with "Device or resource busy"
+    # (LXD 6.10.2, one create of eight). A unit test covers lvm.
+    blk_drivers: [btrfs, zfs]
   block:
     - name: "C1: check mode predicts a create"
       smcavoy.lxd.lxd_storage_pool:
@@ -263,6 +272,22 @@
           - s3_message in s3_result.msg
           - s3_pool.status == 404
 
+    # B0 to B5: a pool on a block device. LXD replaces its source after the create.
+    - name: "B0: the local drivers that the server offers"
+      ansible.builtin.set_fact:
+        blk_offered: "{{ blk_drivers | intersect(s3_server.json.metadata.environment.storage_supported_drivers | map(attribute='Name') | list) }}"
+
+    - name: "B0: the server offers btrfs, so at least one driver runs the block device cases"
+      ansible.builtin.assert:
+        that:
+          - "'btrfs' in blk_offered"
+
+    - name: "B0 to B5: a pool on a block device, for each driver"
+      ansible.builtin.include_tasks: block_device.yml
+      loop: "{{ blk_offered }}"
+      loop_control:
+        loop_var: blk_driver
+
     - name: "C10: check mode predicts a delete"
       smcavoy.lxd.lxd_storage_pool:
         name: "{{ pool }}"
@@ -318,4 +343,15 @@
         - "{{ pool }}"
         - "{{ pool }}-none"
         - "{{ pool }}-missing"
+        - "{{ pool }}-btrfs"
+        - "{{ pool }}-zfs"
+      failed_when: false
+
+    # After the pools: a loop device that a pool still uses does not go away.
+    - name: Remove the loop devices and their files in the sandbox VM
+      ansible.builtin.command:
+        argv: >-
+          {{ in_vm + ['sh', '-c', 'for f in "$1"-*.img; do [ -e "$f" ] || continue; losetup -j "$f" | cut -d: -f1 | xargs -r losetup -d; rm -f "$f"; done',
+                      'sh', blk_files] }}
+      changed_when: false
       failed_when: false

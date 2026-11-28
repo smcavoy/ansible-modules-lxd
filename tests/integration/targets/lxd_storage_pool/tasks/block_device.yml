@@ -1,0 +1,132 @@
+---
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+# One pool on a block device, for the driver blk_driver. main.yml includes this file once per driver.
+# The block devices are loop devices on sparse files in the sandbox VM. main.yml removes them at its end.
+- name: "B0 {{ blk_driver }}: make two loop devices in the sandbox VM"
+  ansible.builtin.command:
+    argv: "{{ in_vm + ['sh', '-c', 'truncate -s 2G \"$1\" && losetup --find --show \"$1\"', 'sh', blk_files ~ '-' ~ blk_driver ~ '-' ~ item ~ '.img'] }}"
+  loop: [made, other]
+  register: b0_loops
+  changed_when: true
+
+- name: "B0 {{ blk_driver }}: the two device paths"
+  ansible.builtin.set_fact:
+    blk_dev: "{{ b0_loops.results[0].stdout | trim }}"
+    blk_other: "{{ b0_loops.results[1].stdout | trim }}"
+    blk_pool: "{{ pool }}-{{ blk_driver }}"
+
+- name: "B1 {{ blk_driver }}: create a pool on the block device"
+  smcavoy.lxd.lxd_storage_pool:
+    name: "{{ blk_pool }}"
+    driver: "{{ blk_driver }}"
+    config:
+      source: "{{ blk_dev }}"
+  register: b1_result
+
+# What LXD 6.10.2 stores: the ZFS pool name, the LVM volume group name, or the UUID of the Btrfs file system.
+- name: "B1 {{ blk_driver }}: LXD replaces the source and keeps the device path in volatile.initial_source"
+  ansible.builtin.assert:
+    that:
+      - b1_result is changed
+      - blk_dev is match('/dev/loop[0-9]+$')
+      - blk_other is match('/dev/loop[0-9]+$')
+      - blk_dev != blk_other
+      - b1_result.storage_pool.config.source != blk_dev
+      - b1_result.storage_pool.config.source == blk_pool or blk_driver == 'btrfs'
+      - b1_result.storage_pool.config['volatile.initial_source'] == blk_dev
+
+- name: "B2 {{ blk_driver }}: run B1 again, in check mode"
+  smcavoy.lxd.lxd_storage_pool:
+    name: "{{ blk_pool }}"
+    driver: "{{ blk_driver }}"
+    config:
+      source: "{{ blk_dev }}"
+  check_mode: true
+  diff: true
+  register: b2_check
+
+- name: "B2 {{ blk_driver }}: run B1 again"
+  smcavoy.lxd.lxd_storage_pool:
+    name: "{{ blk_pool }}"
+    driver: "{{ blk_driver }}"
+    config:
+      source: "{{ blk_dev }}"
+  register: b2_result
+
+- name: "B2 {{ blk_driver }}: run B1 again with config_mode exact"
+  smcavoy.lxd.lxd_storage_pool:
+    name: "{{ blk_pool }}"
+    driver: "{{ blk_driver }}"
+    config:
+      source: "{{ blk_dev }}"
+    config_mode: exact
+  register: b2_exact
+
+- name: "B2 {{ blk_driver }}: the task that made the pool makes no change"
+  ansible.builtin.assert:
+    that:
+      - b2_check is not changed
+      - b2_check.diff.before == b2_check.diff.after
+      - b2_result is not changed
+      - b2_exact is not changed
+      - b2_exact.storage_pool.config == b1_result.storage_pool.config
+
+- name: "B3 {{ blk_driver }}: the source that LXD stored"
+  smcavoy.lxd.lxd_storage_pool:
+    name: "{{ blk_pool }}"
+    config:
+      source: "{{ b1_result.storage_pool.config.source }}"
+  register: b3_result
+
+- name: "B3 {{ blk_driver }}: the stored source makes no change"
+  ansible.builtin.assert:
+    that:
+      - b3_result is not changed
+
+- name: "B4 {{ blk_driver }}: another block device, in check mode"
+  smcavoy.lxd.lxd_storage_pool:
+    name: "{{ blk_pool }}"
+    config:
+      source: "{{ blk_other }}"
+  check_mode: true
+  diff: true
+  register: b4_check
+
+- name: "B4 {{ blk_driver }}: another block device"
+  smcavoy.lxd.lxd_storage_pool:
+    name: "{{ blk_pool }}"
+    config:
+      source: "{{ blk_other }}"
+  register: b4_result
+  ignore_errors: true
+
+- name: "B4 {{ blk_driver }}: read the server"
+  ansible.builtin.uri:
+    url: "{{ lxd_url }}/1.0/storage-pools/{{ blk_pool }}"
+  register: b4_server
+  until: b4_server is not failed
+  retries: 3
+  delay: 2
+
+- name: "B4 {{ blk_driver }}: the module sends another source to LXD, LXD refuses it, and the pool keeps its source"
+  ansible.builtin.assert:
+    that:
+      - b4_check is changed
+      - b4_check.diff.after.config.source == blk_other
+      - b4_result is failed
+      - "'Pool source cannot be changed' in b4_result.msg"
+      - b4_server.status == 200
+      - b4_server.json.metadata.config == b1_result.storage_pool.config
+
+- name: "B5 {{ blk_driver }}: delete the pool"
+  smcavoy.lxd.lxd_storage_pool:
+    name: "{{ blk_pool }}"
+    state: absent
+  register: b5_result
+
+- name: "B5 {{ blk_driver }}: the module deletes the pool on the block device"
+  ansible.builtin.assert:
+    that:
+      - b5_result is changed

@@ -34,6 +34,9 @@ CREATE_ONLY = {
     "replicators": ("last_run_status",),
 }
 ZERO_TIME = "0001-01-01T00:00:00Z"
+# What LXD 6.10.2 stores as the source of a pool that it makes on a block device, by driver. The fake uses one fixed UUID.
+BLOCK_SOURCE_KEY = {"zfs": "zfs.pool_name", "lvm": "lvm.vg_name"}
+BTRFS_UUID = "e7de7644-84f2-479d-aa31-8f61404f9eb2"
 END_CERT = "-----END CERTIFICATE-----"
 
 
@@ -534,6 +537,23 @@ class FakeLXD:
         self.member_config.setdefault(key, {})[member] = {name: value for name, value in config.items() if name in local}
         return self.done()
 
+    @staticmethod
+    def block_pool_source(pool: dict[str, t.Any]) -> None:
+        """Replace the source of a new zfs, lvm or btrfs pool on a block device, as LXD 6.10.2 does.
+
+        LXD keeps the device path in C(volatile.initial_source). The new source is the ZFS pool name, the LVM volume
+        group name (both default to the pool name), or the UUID of the Btrfs file system.
+        """
+        config = pool.setdefault("config", {})
+        driver = pool.get("driver")
+        if driver not in ("zfs", "lvm", "btrfs") or not str(config.get("source") or "").startswith("/dev/"):
+            return
+        config["volatile.initial_source"] = config["source"]
+        if driver == "btrfs":
+            config["source"] = BTRFS_UUID
+            return
+        config["source"] = config.setdefault(BLOCK_SOURCE_KEY[driver], pool["name"])
+
     # ------------------------------------------------------------------
     # Instances
 
@@ -811,6 +831,8 @@ class FakeLXD:
         if parts[-1] == "peers":
             obj.setdefault("target_project", project or "default")
             obj["status"] = "Pending"
+        if path == "/1.0/storage-pools":
+            self.block_pool_source(obj)
         self.add(new, obj, project)
         return self.done()
 
@@ -822,6 +844,10 @@ class FakeLXD:
             return self.put_member(path, project, query["target"], body, headers)
         if headers.get("If-Match") and headers["If-Match"] != self.etag(obj):
             return self.error(412, "Precondition Failed")
+        if path.split("/")[2] == "storage-pools" and len(path.split("/")) == 4:
+            old_source = (obj.get("config") or {}).get("source")
+            if old_source is not None and ((body or {}).get("config") or {}).get("source") != old_source:
+                return self.error(400, "Pool source cannot be changed when not in pending state")
         keep = {k: obj[k] for k in READ_ONLY + CREATE_ONLY.get(path.split("/")[-2], ()) if k in obj}
         obj.clear()
         obj.update(copy.deepcopy(body))

@@ -1,0 +1,7 @@
+---
+bugfixes:
+  - >-
+    lxd_storage_pool - a second run of the task that made a pool on a block device failed with "Pool source cannot be
+    changed when not in pending state". LXD replaces ``source`` after the create (the ZFS pool name, the LVM volume group
+    name, or the UUID of the Btrfs file system) and keeps the device path in ``volatile.initial_source``. The module now
+    makes no change when the task names that device. Another source still goes to LXD, and LXD refuses it.
