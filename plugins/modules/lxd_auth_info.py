@@ -38,6 +38,7 @@ options:
       - The old name O(identity_type) of this option stays as an alias.
     type: str
     aliases: ["identity_type"]
+    version_added: "0.3.0"
     choices: ["tls", "bearer", "oidc"]
   include_effective_groups:
     description:

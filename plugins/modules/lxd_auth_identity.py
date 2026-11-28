@@ -33,6 +33,7 @@ options:
       - The old name O(type) of this option stays as an alias.
     type: str
     aliases: ["type"]
+    version_added: "0.3.0"
     required: true
     choices: ["tls", "bearer", "oidc"]
   name:

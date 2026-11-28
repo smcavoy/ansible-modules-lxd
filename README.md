@@ -9,8 +9,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Ansible modules for [LXD](https://canonical.com/lxd) 6.10.1 or newer. The modules talk to the LXD REST API directly.
 They need no Python library outside `ansible-core`.
 
-Status: early development. The interfaces can change before version 1.0.0.
-
 ## Install
 
 ```sh
@@ -21,6 +19,17 @@ Or from this repository: `ansible-galaxy collection install git+https://github.c
 
 Report a defect or ask for a feature in the [issues](https://github.com/smcavoy/ansible-modules-lxd/issues) on GitHub.
 `CONTRIBUTING.md` explains how to send a change. `SECURITY.md` explains how to report a security problem.
+
+## Versions and support
+
+- Before 1.0.0, a release can change an interface in a way that breaks tasks. `CHANGELOG.md` documents each such change
+  under "Breaking Changes". From 1.0.0, the versions follow standard semantic versioning: a change that breaks tasks
+  comes only with a new major version.
+- The collection is tested with ansible-core 2.19 on Python 3.11, ansible-core 2.20 and 2.21 on Python 3.12, and
+  ansible-core 2.22 on Python 3.13.
+- The integration tests run on LXD 6.10.2.
+- Releases have no fixed schedule. Fixes go into the newest release only.
+- `CHANGELOG.md` lists the changes of each release.
 
 ## Modules
 
