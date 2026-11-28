@@ -1,0 +1,7 @@
+---
+bugfixes:
+  - >-
+    lxd_image - ``public: true`` now works with a ``project`` that has ``features.images=false``. Such a project uses
+    the images of the default project, where LXD accepts a public image. Before, the module refused ``public: true``
+    in every project other than ``default``. For a project with its own images the module still fails before any
+    change, as LXD refuses a public image there.

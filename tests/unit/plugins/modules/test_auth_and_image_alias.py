@@ -165,7 +165,8 @@ def test_image_alias_to_a_missing_image_fails(lxd, run):
 
 
 def test_image_alias_in_a_project(images, run):
-    images.add("/1.0/projects/web", {"name": "web", "config": {"features.images": "false"}, "description": ""})
+    # A project with its own images. With features.images=false, LXD keeps the alias in the default project.
+    images.add("/1.0/projects/web", {"name": "web", "config": {"features.images": "true"}, "description": ""})
     images.add(f"/1.0/images/{FP1}", {"fingerprint": FP1, "type": "container"}, project="web")
     result = run(lxd_image_alias, {"name": "alpine", "target": FP1, "project": "web"})
     assert result["changed"] is True, result

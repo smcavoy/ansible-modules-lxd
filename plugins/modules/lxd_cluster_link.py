@@ -232,12 +232,19 @@ class ClusterLinkModule:
             result = self.confirm_public(current)
         if not plan.is_changed:
             if result:
-                self.mod.exit(True, before=plan.before(), after=plan.after(), link=self.final(current), **result)
+                link = self.final(current)
+                self.mod.exit(True, before=plan.before(), after=plan.after(), link=link, pending=self.pending_after(link, result), **result)
             self.mod.exit(False, before=plan.before(), after=plan.after(), link=current, pending=is_pending(current))
         body = {"description": plan.new.get("description") or "", "config": plan.new.get("config") or {}}
         self.mod.write("PUT", self.path, body=body, etag=etag)
         link = self.final(dict(current, **plan.new))
-        self.mod.exit(True, before=plan.before(), after=plan.after(), link=link, pending=is_pending(link), **result)
+        self.mod.exit(True, before=plan.before(), after=plan.after(), link=link, pending=self.pending_after(link, result), **result)
+
+    def pending_after(self, link: dict[str, t.Any], confirmed: dict[str, t.Any]) -> bool:
+        """Return RV(pending) for a link that exists. In check mode a confirmation predicts a link that no longer waits."""
+        if confirmed and self.mod.check_mode:
+            return False
+        return is_pending(link)
 
     def create(self) -> t.NoReturn:
         """Create the link. Exit the module."""

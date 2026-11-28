@@ -144,6 +144,10 @@ options:
   allow_restart:
     description:
       - Restart the instance when LXD cannot apply a config change while the instance runs.
+      - The module stops the instance, writes the change, and starts the instance. If LXD refuses the change on the stopped
+        instance too, the module starts the instance again and fails with the error of LXD. The message says whether the
+        instance runs.
+      - The module does not restart an ephemeral instance, because LXD deletes it when it stops. The task fails.
     type: bool
     default: false
   wait_for:
@@ -177,8 +181,11 @@ options:
     type: int
     default: 300
 notes:
-  - LXD applies most changes to a running instance at once. For a VM, some keys need a restart.
-    Without O(allow_restart=true), the module fails and names the key.
+  - LXD applies most changes to a running instance at once. Some need a restart, for example many config keys of a VM,
+    a growth of C(limits.memory) of a VM over the memory that it started with, and a device that cannot hot-plug.
+    Without O(allow_restart=true), the module fails and names the key or the device.
+  - With O(allow_restart=true), the module restarts the instance only for an error of LXD that a restart can cure.
+    Any other error, for example a wrong value, fails the task and the instance runs on.
 seealso:
   - module: smcavoy.lxd.lxd_profile
   - module: smcavoy.lxd.lxd_instance_file
@@ -271,13 +278,13 @@ from ansible_collections.smcavoy.lxd.plugins.module_utils._resource import (
     plan_common,
     warn_create_only,
 )
+from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import ephemeral_refusal, live_refusal, write_stopped
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
 
 FIELDS = ("description", "config", "devices", "profiles", "ephemeral", "status")
 FINGERPRINT_RE = re.compile(r"^[0-9a-f]{12,64}$")
-LIVE_UPDATE_RE = re.compile(r"(?:Key \"([^\"]+)\" cannot be updated when VM is running|Cannot update key \"([^\"]+)\")")
 RUN_STATUS = {"Running": "started", "Ready": "started", "Stopped": "stopped", "Frozen": "frozen"}
 
 
@@ -443,19 +450,23 @@ class InstanceModule:
         try:
             self.mod.client.write("PUT", self.path, query=self.mod.query(), body=body, etag=etag)
         except LXDClientError as exc:
-            match = LIVE_UPDATE_RE.search(exc.message)
-            if not match:
+            key = live_refusal(exc.message)
+            if key is None:
                 raise
-            key = match.group(1) or match.group(2)
             if not params["allow_restart"]:
-                self.mod.fail(f"LXD cannot apply {key} while the instance runs. Set allow_restart.")
+                self.mod.fail(f"LXD cannot apply {key} while the instance runs. Set allow_restart. LXD said: {exc.message}")
+            if current.get("ephemeral"):
+                self.mod.fail(f"LXD cannot apply {key} while the instance runs. {ephemeral_refusal(self.name)}")
             self.set_state("stop", force=params["force"])
-            fresh, fresh_etag = self.read()
-            self.mod.client.write("PUT", self.path, query=self.mod.query(), body=body, etag=fresh_etag)
-            self.set_state("start")
+            write_stopped(self.name, lambda: self.write_fresh(body), lambda: self.set_state("start"))
             self.restarted = True
         instance, _etag = self.read()
         return instance or plan.new, True
+
+    def write_fresh(self, body: dict[str, t.Any]) -> None:
+        """Send the update with the ETag of a new read."""
+        _fresh, etag = self.read()
+        self.mod.client.write("PUT", self.path, query=self.mod.query(), body=body, etag=etag)
 
     def set_state(self, action: str, force: bool = False) -> None:
         """Send one state action and wait for it."""

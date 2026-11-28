@@ -320,6 +320,57 @@
           - ck3_result.link.type == 'public'
           - ck3_again is not changed
 
+    - name: "CK5: delete the public link"
+      smcavoy.lxd.lxd_cluster_link:
+        name: "{{ on_a }}-pub"
+        state: absent
+
+    - name: "CK5: a public link without a fingerprint"
+      smcavoy.lxd.lxd_cluster_link:
+        name: "{{ on_a }}-pub"
+        type: public
+        remote_address: "{{ lxd_peer_ip }}:8443"
+      register: ck5_pending
+
+    - name: "CK5: check mode predicts the confirmation"
+      smcavoy.lxd.lxd_cluster_link:
+        name: "{{ on_a }}-pub"
+        type: public
+        remote_address: "{{ lxd_peer_ip }}:8443"
+        fingerprint: "{{ info_b.server.environment.certificate_fingerprint }}"
+      check_mode: true
+      register: ck5_check
+
+    - name: "CK5: confirm the link that exists"
+      smcavoy.lxd.lxd_cluster_link:
+        name: "{{ on_a }}-pub"
+        type: public
+        remote_address: "{{ lxd_peer_ip }}:8443"
+        fingerprint: "{{ info_b.server.environment.certificate_fingerprint }}"
+      register: ck5_result
+
+    - name: "CK5: run it again"
+      smcavoy.lxd.lxd_cluster_link:
+        name: "{{ on_a }}-pub"
+        type: public
+        remote_address: "{{ lxd_peer_ip }}:8443"
+        fingerprint: "{{ info_b.server.environment.certificate_fingerprint }}"
+      register: ck5_again
+
+    - name: "CK5: the link waits, then each run that confirms it returns pending, and a second run makes no change"
+      ansible.builtin.assert:
+        that:
+          - ck5_pending is changed
+          - ck5_pending.pending is true
+          - ck5_pending.remote_fingerprint == info_b.server.environment.certificate_fingerprint
+          - ck5_check is changed
+          - ck5_check.pending is false
+          - ck5_result is changed
+          - ck5_result.pending is false
+          - "'volatile.pending_certificate' not in ck5_result.link.config"
+          - ck5_again is not changed
+          - ck5_again.pending is false
+
   always:
     - name: Remove the links on A
       smcavoy.lxd.lxd_cluster_link:

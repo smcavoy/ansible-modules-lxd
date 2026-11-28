@@ -50,11 +50,13 @@ Source forms. `source` holds exactly one form:
 | Form | Keys | Request `source` |
 |---|---|---|
 | Image | `image` (alias or fingerprint), optional `image_registry`, `project` | `type: image`, with `alias` or `fingerprint`. |
-| Copy | `instance`, optional `snapshot`, `project`, `instance_only`, `refresh` | `type: copy`, `source: <name>` or `<name>/<snapshot>`. |
+| Copy | `instance`, optional `snapshot`, `project`, `instance_only` | `type: copy`, `source: <name>` or `<name>/<snapshot>`. |
 | Empty | `empty: true` | `type: none`. |
 | Backup | `backup_path` on the controller, optional `pool` | No JSON. A binary `POST /1.0/instances` with the file, `X-LXD-name`, and `X-LXD-pool`. Then the module applies the managed fields like an update. Needs `container_backup` and `backup_override_name`, and `container_backup_override_pool` for `pool`. |
 
 Without `image_registry`, an image source uses the local image store.
+A copy has no `refresh` key. The module does not implement the refresh of an existing copy (`source.refresh` of the LXD API):
+`source` applies only on create, and on an existing instance the module warns and ignores it.
 
 Wait conditions:
 
@@ -86,9 +88,27 @@ Wait conditions:
 `started` on a frozen instance sends `unfreeze`. `frozen` on a stopped instance sends `start`, then `freeze`.
 `stopped` sends `stop` with `timeout: stop_timeout`. If the stop fails and `force` is true, the module sends `stop` with `force: true`.
 
-LXD applies most changes to a running instance live. For a VM, some keys fail with `Key ... cannot be updated when VM is running`.
+LXD applies most changes to a running instance live. It refuses some, and applies them to the stopped instance.
+The module knows these errors of LXD 6.10.2 (`LIVE_REFUSALS` in `plugins/module_utils/_restart.py`):
+
+| LXD error | Instance | Cause | Names |
+|---|---|---|---|
+| `Key "<key>" cannot be updated when VM is running` | VM | A config key outside the live-update list of a VM, for example `migration.stateful`, `raw.qemu`, `limits.memory.hugepages`. | The key |
+| `Cannot update key "limits.cpu" when using CPU pinning and the VM is running` | VM | `limits.cpu` changes and its old value is a CPU set or range. | `limits.cpu` |
+| `Cannot change CPU pinning when VM is running` | VM | The new value of `limits.cpu` is a CPU set or range. | `limits.cpu` |
+| `Cannot increase memory size beyond boot time size when VM is running` | VM | `limits.memory` grows over the memory that the VM started with. | `limits.memory` |
+| `Cannot live update memory limit when using huge pages` | VM | `limits.memory` changes with `limits.memory.hugepages`. Not seen live. | `limits.memory` |
+| `Failed adding device "<name>": Device cannot be added when instance is running`, and the same for `removing`, `starting`, `stopping` | Container, VM | A device that cannot hot-plug: in a container an `ipvlan` NIC or a `mig` GPU, in a VM for example `tpm`. | `device <name>` |
+| `Failed starting device "<name>": ... No PCIe slots available for hotplugging` or `No unused PCIe ports available for hotplugging` | VM | The running VM has no free PCIe port for one more device. Not seen live. | `device <name>` |
+
 With `allow_restart: true`, the module then stops the instance, sends the `PUT`, and starts it again.
-Without it, the module fails and names the key.
+Without it, the module fails and names the key or the device.
+Any other error fails the task without a restart, also with `allow_restart: true`: a wrong value, or
+`Cannot allocate more CPUs than available`, fails on a stopped instance too.
+
+If the `PUT` to the stopped instance fails too, the module sends `start` and fails with the error of the `PUT`.
+The message says whether the instance runs again. If only the `start` fails, the message says that the change is in place.
+The module does not stop an ephemeral instance for a change: LXD deletes an ephemeral instance when it stops.
 
 ### `restarted`
 
@@ -153,7 +173,11 @@ restarted: false
 | Case | Message |
 |---|---|
 | Absent and no `source`. | `source is required to create instance <name>` |
-| A change needs a restart, without `allow_restart`. | `LXD cannot apply <key> while the instance runs. Set allow_restart.` |
+| A change needs a restart, without `allow_restart`. | `LXD cannot apply <key> while the instance runs. Set allow_restart. LXD said: <error>` For a device, `<key>` is `device <name>`. |
+| The write to the instance that the module stopped fails. | The LXD error, then `The module stopped instance <name> for this change and started it again: the instance runs with its old configuration.` |
+| That write fails and the start fails too. | The LXD error, then `The module stopped instance <name> for this change and could not start it again: the instance does not run. The start failed: <error>` |
+| The write works and the start fails. | The LXD error of the start, then `The module stopped instance <name> and wrote the change, but the start failed: the instance does not run.` |
+| A change needs a restart of an ephemeral instance. | `LXD cannot apply <key> while the instance runs. Instance <name> is ephemeral: LXD deletes it when it stops, so the module does not restart it for this change.` |
 | `wait_for` does not pass in time. | `instance <name> did not reach <condition> in <n> seconds` |
 | A stop does not finish in `stop_timeout`. | `instance <name> did not stop in <n> seconds. Set force to force the stop.` |
 | A start on an evacuated member. | The LXD error `Cluster member is evacuated` |
@@ -168,8 +192,8 @@ The result `instance.location` shows the member.
 
 | Target | Fixture | Cases |
 |---|---|---|
-| `lxd_instance` | `lxd/standalone` | C1 to C12 on a container. IN1 to IN9. |
-| `lxd_instance_vm` | `lxd/standalone`, `lxd/needs/vm` | IN10 to IN12. |
+| `lxd_instance` | `lxd/standalone` | C1 to C12 on a container. IN1 to IN9. IN14 to IN17. |
+| `lxd_instance_vm` | `lxd/standalone`, `lxd/needs/vm` | IN10 to IN12. IN18. |
 | `lxd_instance_cluster` | `lxd/cluster` | IN13. |
 
 | ID | Goal | Pass when |
@@ -184,11 +208,17 @@ The result `instance.location` shows the member.
 | IN8 | `force` deletes a running container in one call. | The container is gone. |
 | IN9 | `present` keeps the run state. | A stopped instance stays stopped. |
 | IN10 | A VM with `wait_for: agent`. | The agent answers. `state.processes` is more than 0. |
-| IN11 | A key that needs a restart fails without `allow_restart`. | `msg` names the key. |
+| IN11 | A key that needs a restart fails without `allow_restart`: more `limits.memory` than at the start, and `migration.stateful`. | `msg` names the key. The VM runs on. |
 | IN12 | The same change with `allow_restart`. | `restarted` is true. The key has the new value. |
 | IN13 | `target` places the instance on member 2. | `location` is member 2. |
+| IN14 | An `ipvlan` NIC for a running container fails without `allow_restart`. | `msg` names the device. The container runs on. |
+| IN15 | The same change with `allow_restart`. | `restarted` is true. A second run makes no change. |
+| IN16 | A wrong value with `allow_restart`, on a container. | The LXD error. The process ID of the container is the same. |
+| IN17 | A change that LXD refuses on the running and on the stopped container. | The LXD error. The container runs again with its old devices. |
+| IN18 | A wrong value with `allow_restart`, on a VM. | The LXD error. The process ID of the VM is the same. |
 
-VM tests use `test/alpine-vm` with `config: {"boot.mode": "uefi-nosecureboot"}`.
+VM tests upload the split image `lxd_image_vm_meta` and `lxd_image_vm_rootfs`, and use it with
+`config: {"boot.mode": "uefi-nosecureboot"}`, one CPU and 384 MiB of memory.
 
 ## 12. Hardware exceptions
 
@@ -198,3 +228,4 @@ GPU, PCI, USB, SR-IOV, and InfiniBand devices. Live migration between members. S
 
 1. Should `state` default to `started`, as here, or to `present`? The community.general module uses `started`.
 2. Should a different `target` on an existing instance move it? This spec warns only. A move is a rename-like action that the plan leaves out.
+3. Should the copy source get `refresh`, to update an existing copy from its source? An earlier text of this spec listed the key. The module never had it.

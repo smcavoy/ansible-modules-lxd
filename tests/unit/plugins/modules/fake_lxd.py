@@ -34,6 +34,9 @@ CREATE_ONLY = {
     "replicators": ("last_run_status",),
 }
 ZERO_TIME = "0001-01-01T00:00:00Z"
+# What LXD 6.10.2 stores as the source of a pool that it makes on a block device, by driver. The fake uses one fixed UUID.
+BLOCK_SOURCE_KEY = {"zfs": "zfs.pool_name", "lvm": "lvm.vg_name"}
+BTRFS_UUID = "e7de7644-84f2-479d-aa31-8f61404f9eb2"
 END_CERT = "-----END CERTIFICATE-----"
 
 
@@ -55,6 +58,12 @@ class FakeLXD:
         self.next_token_expires_at = ""
         # Instances whose devices LXD changes only while they are stopped.
         self.cold_only: set[str] = set()
+        # Instances that refuse a change of config or devices while they run: name -> the error text of LXD.
+        self.live_refusals: dict[str, str] = {}
+        # Instances that refuse a change of config or devices also while they are stopped: name -> the error text.
+        self.stopped_refusals: dict[str, str] = {}
+        # Instances that do not start: name -> the error text.
+        self.start_errors: dict[str, str] = {}
         # Instances that do not stop without force, as a hung guest.
         self.stuck: set[str] = set()
         # Files in instances: (project, instance, path) -> {"type", "uid", "gid", "mode", "content"}.
@@ -69,6 +78,8 @@ class FakeLXD:
         self.member_actions: list[dict[str, t.Any]] = []
         # The image uploads: (Content-Type, body).
         self.image_uploads: list[tuple[str, bytes]] = []
+        # The connection breaks that a test asks for with break_connection().
+        self.breaks: list[dict[str, t.Any]] = []
         # A cluster: the member-specific keys of each entity, for example {"network-bridge": {"bgp.ipv4.nexthop"}},
         # and the values of those keys: object key -> member -> config.
         self.local_keys: dict[str, set[str]] = {}
@@ -109,11 +120,27 @@ class FakeLXD:
         scoped = len(parts) > 2 and parts[2] in PROJECT_SCOPED
         return f"{project or 'default'}:{path}" if scoped else f"default:{path}"
 
+    def image_project(self, project: str | None) -> str:
+        """Return the project that holds the images of O(project): the default project when it has features.images=false, as in LXD.
+
+        LXD writes features.images into every project. A test project without the key has its own images here.
+        """
+        config = (self.objects.get(f"default:/1.0/projects/{project}") or {}).get("config") or {}
+        return "default" if not project or str(config.get("features.images") or "").lower() == "false" else project
+
     def add(self, path: str, obj: dict[str, t.Any], project: str | None = None) -> None:
         self.objects[self.key(path, project)] = copy.deepcopy(obj)
 
     def get(self, path: str, project: str | None = None) -> dict[str, t.Any] | None:
         return self.objects.get(self.key(path, project))
+
+    def break_connection(self, method: str, path: str, times: int = 1, then: t.Callable[[], None] | None = None) -> None:
+        """Break the connection on the next O(times) requests of O(method) whose path starts with O(path).
+
+        The server does not apply such a request, and the client gets a connection reset instead of an answer.
+        O(then) runs at each break, for example to forget the operations as a restart of LXD does.
+        """
+        self.breaks.append({"method": method, "path": path, "times": times, "then": then})
 
     def writes(self) -> list[tuple[str, str, t.Any]]:
         """Return the requests that change something."""
@@ -152,6 +179,12 @@ class FakeLXD:
         is_json = (headers or {}).get("Content-Type", "").startswith("application/json")
         body = json.loads(data) if is_json and isinstance(data, (bytes, bytearray)) and data else None
         self.requests.append((method, target, body))
+        for item in self.breaks:
+            if item["times"] > 0 and method == item["method"] and path.startswith(item["path"]):
+                item["times"] -= 1
+                if item["then"] is not None:
+                    item["then"]()
+                raise ConnectionResetError(104, "Connection reset by peer")
         if path == "/":
             return self.sync(["/1.0"])
         if path == "/1.0":
@@ -176,6 +209,10 @@ class FakeLXD:
         if project and project != "default" and not path.startswith("/1.0/projects") and self.get(f"/1.0/projects/{project}") is None:
             return self.error(404, "Project not found")
         parts = path.split("/")
+        if len(parts) > 2 and parts[2] == "images":
+            project = self.image_project(project)
+            if len(parts) == 4 and method in ("PUT", "PATCH") and (body or {}).get("public") and project != "default":
+                return self.error(400, "Images can only be marked public in the default project")
         if len(parts) == 5 and parts[2] == "instances" and parts[4] == "state":
             return self.instance_state(method, "/".join(parts[:4]), project, body)
         if len(parts) == 5 and parts[2] == "instances" and parts[4] == "rebuild" and method == "POST":
@@ -186,10 +223,10 @@ class FakeLXD:
                 return self.error(400, "Instance must be stopped to be rebuilt")
             inst["rebuilt_from"] = (body or {}).get("source")
             return self.done()
-        if len(parts) == 4 and parts[2] == "instances" and method == "PUT" and parts[3] in self.cold_only:
-            inst = self.get(path, project)
-            if inst is not None and inst.get("status") != "Stopped" and (body or {}).get("devices") != inst.get("devices"):
-                return self.error(400, "Device cannot be changed when instance is running")
+        if len(parts) == 4 and parts[2] == "instances" and method == "PUT":
+            refusal = self.instance_put_refusal(parts[3], self.get(path, project), body or {})
+            if refusal:
+                return self.error(400, refusal)
         if len(parts) == 7 and parts[2:5] == ["auth", "identities", "bearer"] and parts[6] == "token":
             return self.identity_token(method, "/".join(parts[:6]), body)
         if len(parts) == 8 and parts[2] == "storage-pools" and parts[4] == "volumes" and parts[7] == "state" and method == "GET":
@@ -338,6 +375,9 @@ class FakeLXD:
         if headers.get("If-Match") and headers["If-Match"] != self.etag(entry):
             return self.error(412, "Precondition Failed")
         defaults = {"name": "", "type": "client", "restricted": False, "projects": []}
+        if (method == "PUT" or "type" in body) and body.get("type", "client") != entry["type"]:
+            # Seen live on LXD 6.10.2, for PUT and PATCH, from client to metrics and back.
+            return self.error(403, "The certificate type cannot be changed")
         for key, default in defaults.items():
             if key in body or method == "PUT":
                 entry[key] = copy.deepcopy(body.get(key, default))
@@ -531,10 +571,45 @@ class FakeLXD:
         self.member_config.setdefault(key, {})[member] = {name: value for name, value in config.items() if name in local}
         return self.done()
 
+    @staticmethod
+    def block_pool_source(pool: dict[str, t.Any]) -> None:
+        """Replace the source of a new zfs, lvm or btrfs pool on a block device, as LXD 6.10.2 does.
+
+        LXD keeps the device path in C(volatile.initial_source). The new source is the ZFS pool name, the LVM volume
+        group name (both default to the pool name), or the UUID of the Btrfs file system.
+        """
+        config = pool.setdefault("config", {})
+        driver = pool.get("driver")
+        if driver not in ("zfs", "lvm", "btrfs") or not str(config.get("source") or "").startswith("/dev/"):
+            return
+        config["volatile.initial_source"] = config["source"]
+        if driver == "btrfs":
+            config["source"] = BTRFS_UUID
+            return
+        config["source"] = config.setdefault(BLOCK_SOURCE_KEY[driver], pool["name"])
+
     # ------------------------------------------------------------------
     # Instances
 
     ACTIONS = {"start": "Running", "stop": "Stopped", "restart": "Running", "freeze": "Frozen", "unfreeze": "Running"}
+
+    def instance_put_refusal(self, name: str, inst: dict[str, t.Any] | None, body: dict[str, t.Any]) -> str | None:
+        """Return the error text of LXD for a PUT that it refuses in the run state of the instance, or None."""
+        if inst is None:
+            return None
+        devices_change = body.get("devices") != inst.get("devices")
+        if not devices_change and body.get("config") == inst.get("config"):
+            return None
+        if inst.get("status") == "Stopped":
+            return self.stopped_refusals.get(name)
+        if name in self.cold_only and devices_change:
+            # LXD 6.10.2, seen live for a device that cannot hot-plug. The fake names the first device that differs.
+            old, new = inst.get("devices") or {}, body.get("devices") or {}
+            device = sorted(key for key in set(old) | set(new) if old.get(key) != new.get(key))[0]
+            if device in old:
+                return f'Failed removing device "{device}": Device cannot be removed when instance is running'
+            return f'Failed adding device "{device}": Device cannot be added when instance is running'
+        return self.live_refusals.get(name)
 
     def instance_state(self, method: str, path: str, project: str | None, body: t.Any) -> LXDResponse:
         inst = self.get(path, project)
@@ -550,6 +625,12 @@ class FakeLXD:
         if action == "restart" and inst["status"] == "Frozen" and not body.get("force"):
             # LXD 6.10.1, seen live: the restart of a frozen instance fails unless it is forced.
             return self.error(400, "Instance is not running")
+        if action == "start" and inst["name"] in self.start_errors:
+            return self.error(400, self.start_errors[inst["name"]])
+        if action == "stop" and inst.get("ephemeral"):
+            # LXD deletes an ephemeral instance when it stops.
+            del self.objects[self.key(path, project)]
+            return self.done()
         inst["status"] = self.ACTIONS[action]
         inst.setdefault("restarts", 0)
         if action == "restart":
@@ -641,8 +722,10 @@ class FakeLXD:
     def create_image(self, project: str | None, body: t.Any, data: t.Any, headers: dict[str, str]) -> LXDResponse:
         """Create an image from an upload (a file or multipart) or from a JSON source.
 
-        The fingerprint is the SHA-256 of the upload, or of the JSON source. O(image_uploads) records
-        the Content-Type and the bytes of each upload.
+        The fingerprint is the SHA-256 of the uploaded file, or of the JSON source. For a split image it is the SHA-256
+        of the metadata file followed by the root file system file, as in LXD. O(image_uploads) records the
+        Content-Type and the bytes of each upload. As LXD does, the server refuses the upload of an image that the
+        project already has.
         """
         if body is not None:
             fingerprint = hashlib.sha256(json.dumps(body["source"], sort_keys=True).encode()).hexdigest()
@@ -650,8 +733,10 @@ class FakeLXD:
         else:
             content = data.read() if hasattr(data, "read") else bytes(data or b"")
             self.image_uploads.append((headers.get("Content-Type", ""), content))
-            fingerprint = hashlib.sha256(content).hexdigest()
+            fingerprint = hashlib.sha256(self.upload_files(headers.get("Content-Type", ""), content)).hexdigest()
             public = headers.get("X-LXD-public") == "true"
+            if self.get(f"/1.0/images/{fingerprint}", project) is not None:
+                return self.error(409, "Image with same fingerprint already exists")
         path = f"/1.0/images/{fingerprint}"
         if self.get(path, project) is None:
             image = {
@@ -665,6 +750,18 @@ class FakeLXD:
             }
             self.add(path, image, project)
         return self.done({"fingerprint": fingerprint})
+
+    @staticmethod
+    def upload_files(content_type: str, content: bytes) -> bytes:
+        """Return the bytes of the files of an image upload, one after the other, without the multipart frame."""
+        if not content_type.startswith("multipart/form-data"):
+            return content
+        boundary = b"--" + content_type.split("boundary=", 1)[1].encode()
+        files = b""
+        for part in content.split(boundary)[1:-1]:
+            # A part is: CRLF, the headers, an empty line, the file, CRLF.
+            files += part.split(b"\r\n\r\n", 1)[1][:-2]
+        return files
 
     def image(self, path: str, project: str | None) -> LXDResponse:
         """Answer GET of an image, with its aliases from the alias objects, as LXD does."""
@@ -808,6 +905,8 @@ class FakeLXD:
         if parts[-1] == "peers":
             obj.setdefault("target_project", project or "default")
             obj["status"] = "Pending"
+        if path == "/1.0/storage-pools":
+            self.block_pool_source(obj)
         self.add(new, obj, project)
         return self.done()
 
@@ -819,6 +918,10 @@ class FakeLXD:
             return self.put_member(path, project, query["target"], body, headers)
         if headers.get("If-Match") and headers["If-Match"] != self.etag(obj):
             return self.error(412, "Precondition Failed")
+        if path.split("/")[2] == "storage-pools" and len(path.split("/")) == 4:
+            old_source = (obj.get("config") or {}).get("source")
+            if old_source is not None and ((body or {}).get("config") or {}).get("source") != old_source:
+                return self.error(400, "Pool source cannot be changed when not in pending state")
         keep = {k: obj[k] for k in READ_ONLY + CREATE_ONLY.get(path.split("/")[-2], ()) if k in obj}
         obj.clear()
         obj.update(copy.deepcopy(body))

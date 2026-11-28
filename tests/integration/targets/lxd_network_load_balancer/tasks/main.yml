@@ -222,6 +222,38 @@
           - lb3_result is failed
           - "'unknown backend web3' in lb3_result.msg"
 
+    - name: "LB4: the unspecified address"
+      smcavoy.lxd.lxd_network_load_balancer:
+        network: "{{ net }}"
+        listen_address: "{{ item.listen }}"
+        state: "{{ item.state }}"
+        backends: "{{ backends }}"
+        ports: "{{ ports }}"
+      register: lb4_result
+      ignore_errors: true
+      loop:
+        - {listen: "0.0.0.0", state: present}
+        - {listen: "::", state: present}
+        - {listen: "0.0.0.0", state: absent}
+
+    - name: "LB4: read the load balancers"
+      ansible.builtin.uri:
+        url: "{{ lxd_url }}/1.0/networks/{{ net }}/load-balancers"
+      register: lb4_server
+      retries: 3
+      delay: 2
+      until: lb4_server is not failed
+
+    - name: "LB4: the module refuses it and creates nothing"
+      ansible.builtin.assert:
+        that:
+          - lb4_result.results | map(attribute='failed') | list == [true, true, true]
+          - lb4_result.results | map(attribute='msg') | select('search', 'unspecified address') | list | length == 3
+          - "'listen_address' in lb4_result.results[0].msg"
+          - lb4_server.status == 200
+          - lb4_server.json.metadata | length == 1
+          - lb4_server.json.metadata[0] is search('/load-balancers/' ~ vip)
+
     - name: "C10: check mode predicts a delete"
       smcavoy.lxd.lxd_network_load_balancer:
         network: "{{ net }}"

@@ -62,6 +62,9 @@ notes:
   - Storage pools are global. They do not belong to a project.
   - Many driver keys apply only on create, for example C(source) and C(zfs.pool_name). LXD rejects a later change.
   - The module does not count keys that LXD fills in, such as C(source) or C(size), as a change, unless the task sets them.
+  - LXD replaces the C(source) of a pool that it makes on a block device. It stores the name of the ZFS pool or of the LVM volume
+    group, or the UUID of the Btrfs file system, and keeps the device path in C(volatile.initial_source). A task that still names
+    the device makes no change.
   - A delete of a pool that LXD created destroys its data. For example, LXD destroys a ZFS pool that it made.
   - A cluster create that did not finish leaves the pool with the status C(Pending) or C(Errored). The module then fails.
     Find the cause, remove the pool with O(state=absent), and run the task again.
@@ -158,6 +161,21 @@ COMPUTED_BY_DRIVER: dict[str, tuple[str, ...]] = {
 SECRET_KEYS = r"^((alletra|powerflex|powerstore)\.user\.password|pure\.api\.token)$"
 
 
+def keep_initial_source(desired: dict[str, t.Any] | None, config: dict[str, t.Any]) -> dict[str, t.Any] | None:
+    """Return the wanted config with the stored C(source) when the task names the source that the pool was made from.
+
+    LXD replaces C(source) after the create of a pool on a block device: the ZFS pool name, the LVM volume group name,
+    or the UUID of the Btrfs file system. It keeps the value of the create request in C(volatile.initial_source).
+    A task that still names that value asks for no change. Any other value goes to LXD as it is, and LXD refuses it.
+    """
+    if not desired or not config.get("source"):
+        return desired
+    wanted = desired.get("source")
+    if wanted in (None, "", config["source"]) or wanted != config.get("volatile.initial_source"):
+        return desired
+    return dict(desired, source=config["source"])
+
+
 class StoragePoolModule:
     """Manage one LXD storage pool."""
 
@@ -195,7 +213,7 @@ class StoragePoolModule:
         warn_create_only(self.mod, current, {"driver": current.get("driver")})
         driver = current.get("driver") or "dir"
         local = self.local(driver)
-        desired = normalize_config(params["config"])
+        desired = keep_initial_source(normalize_config(params["config"]), current.get("config") or {})
         desired_global, desired_local = split_config(desired or {}, local)
         current_global, _unused = split_config(current.get("config") or {}, local)
         plan = Plan(dict(current, config=current_global), FIELDS)
@@ -238,8 +256,10 @@ class StoragePoolModule:
         after: dict[str, t.Any] = {}
         for member in members:
             view, _etag = self.read(target=member)
-            _unused, server_local = split_config((view or {}).get("config") or {}, local)
-            new_local, changes = merge_config(server_local, normalize_config(wanted[member]), "merge")
+            view_config = (view or {}).get("config") or {}
+            _unused, server_local = split_config(view_config, local)
+            # The member view holds volatile.initial_source of the member. LXD does not list that key as member-specific.
+            new_local, changes = merge_config(server_local, keep_initial_source(normalize_config(wanted[member]), view_config), "merge")
             before[member] = server_local
             after[member] = new_local
             if changes:

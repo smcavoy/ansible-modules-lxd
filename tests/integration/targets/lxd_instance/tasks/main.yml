@@ -20,6 +20,8 @@
   vars:
     inst: "t-{{ lxd_run_id }}-ct"
     inst_url: "{{ lxd_url }}/1.0/instances/t-{{ lxd_run_id }}-ct"
+    # A bridge of its own as the parent of the ipvlan NIC: a NIC on lxdbr0 would collide with eth0 at the start.
+    ipv_net: "t-{{ lxd_run_id }}-ipv"
   block:
     - name: "C1: check mode predicts a create"
       smcavoy.lxd.lxd_instance:
@@ -292,6 +294,135 @@
           - r10_result is not changed
           - r10_result.warnings | select('search', 'type applies only on create') | list | length == 1
 
+    # LXD 6.10.2 cannot add an ipvlan NIC to a running container:
+    # Failed adding device "ipv": Device cannot be added when instance is running
+    - name: "IN14: a bridge as the parent of an ipvlan NIC"
+      smcavoy.lxd.lxd_network:
+        name: "{{ ipv_net }}"
+        config:
+          ipv4.address: none
+          ipv6.address: none
+    - name: "IN14: add an ipvlan NIC to the running container, without allow_restart"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ inst }}"
+        devices:
+          ipv:
+            type: nic
+            nictype: ipvlan
+            parent: "{{ ipv_net }}"
+      register: in14_result
+      ignore_errors: true
+    - name: "IN14: read the server"
+      ansible.builtin.uri:
+        url: "{{ inst_url }}"
+      register: in14_server
+      retries: 3
+      delay: 2
+      until: in14_server is not failed
+    - name: "IN14: the task fails and names the device, and the container runs on without it"
+      ansible.builtin.assert:
+        that:
+          - in14_result is failed
+          - "'LXD cannot apply device ipv while the instance runs. Set allow_restart.' in in14_result.msg"
+          - "'Device cannot be added when instance is running' in in14_result.msg"
+          - in14_server.json.metadata.status == 'Running'
+          - "'ipv' not in in14_server.json.metadata.devices"
+
+    - name: "IN15: the same change with allow_restart"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ inst }}"
+        devices:
+          ipv:
+            type: nic
+            nictype: ipvlan
+            parent: "{{ ipv_net }}"
+        allow_restart: true
+      register: in15_result
+    - name: "IN15: run it again"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ inst }}"
+        devices:
+          ipv:
+            type: nic
+            nictype: ipvlan
+            parent: "{{ ipv_net }}"
+        allow_restart: true
+      register: in15_again
+    - name: "IN15: the module restarted the container for the device, and only once"
+      ansible.builtin.assert:
+        that:
+          - in15_result is changed
+          - in15_result.restarted
+          - in15_result.instance.status == 'Running'
+          - in15_result.instance.devices.ipv.nictype == 'ipvlan'
+          - in15_again is not changed
+          - not in15_again.restarted
+
+    - name: "IN16: read the state before a wrong value"
+      ansible.builtin.uri:
+        url: "{{ inst_url }}/state"
+      register: in16_before
+      retries: 3
+      delay: 2
+      until: in16_before is not failed
+    - name: "IN16: a wrong value with allow_restart"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ inst }}"
+        config:
+          limits.cpu: many
+        allow_restart: true
+      register: in16_result
+      ignore_errors: true
+    - name: "IN16: read the state after the wrong value"
+      ansible.builtin.uri:
+        url: "{{ inst_url }}/state"
+      register: in16_after
+      retries: 3
+      delay: 2
+      until: in16_after is not failed
+    - name: "IN16: the LXD error, and no restart for an error that a restart cannot cure"
+      ansible.builtin.assert:
+        that:
+          - in16_result is failed
+          - "'Invalid CPU limit syntax' in in16_result.msg"
+          - in16_after.json.metadata.status == 'Running'
+          - in16_after.json.metadata.pid == in16_before.json.metadata.pid
+
+    # LXD refuses the second ipvlan NIC while the container runs. After the stop it adds that NIC and then refuses
+    # the disk, whose source does not exist. LXD adds devices in the order of their names.
+    - name: "IN17: a change that LXD refuses on the running and on the stopped container"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ inst }}"
+        devices:
+          a-ipv:
+            type: nic
+            nictype: ipvlan
+            parent: "{{ ipv_net }}"
+          b-disk:
+            type: disk
+            source: "/t-{{ lxd_run_id }}-no-such-dir"
+            path: /mnt/none
+        allow_restart: true
+      register: in17_result
+      ignore_errors: true
+    - name: "IN17: read the server"
+      ansible.builtin.uri:
+        url: "{{ inst_url }}"
+      register: in17_server
+      retries: 3
+      delay: 2
+      until: in17_server is not failed
+    - name: "IN17: the error of the write, and the container runs again with its old devices"
+      ansible.builtin.assert:
+        that:
+          - in17_result is failed
+          - "'Missing source path' in in17_result.msg"
+          - "'started it again: the instance runs with its old configuration' in in17_result.msg"
+          - in17_server.json.metadata.status == 'Running'
+          - "'ipv' in in17_server.json.metadata.devices"
+          - "'a-ipv' not in in17_server.json.metadata.devices"
+          - "'b-disk' not in in17_server.json.metadata.devices"
+
     - name: "C10: check mode predicts a delete"
       smcavoy.lxd.lxd_instance:
         name: "{{ inst }}"
@@ -355,4 +486,9 @@
         name: "{{ inst }}"
         state: absent
         force: true
+      failed_when: false
+    - name: Remove the bridge of the ipvlan NIC
+      smcavoy.lxd.lxd_network:
+        name: "{{ ipv_net }}"
+        state: absent
       failed_when: false

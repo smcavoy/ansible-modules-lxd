@@ -23,6 +23,9 @@
     up_alias: up/alpine
     ct: "t-{{ lxd_run_id }}-imgpub"
     pub_alias: "t-{{ lxd_run_id }}/published"
+    # A project that uses the images of the default project, and a second project with its own image store.
+    proj_shared: "t-{{ lxd_run_id }}-imgsh"
+    proj_cv: "t-{{ lxd_run_id }}-imgcv"
     upload:
       metadata_path: "{{ lxd_image_ct_meta }}"
       rootfs_path: "{{ lxd_image_ct_rootfs }}"
@@ -278,6 +281,67 @@
           - im3_result.image.fingerprint != c2_result.image.fingerprint
           - im3_again is not changed
 
+    # LXD marks an image public only in the default project. A project with features.images=false has no images of
+    # its own: LXD uses the default project, so the module must not refuse public there.
+    - name: "PB0: create a project that uses the images of the default project"
+      smcavoy.lxd.lxd_project:
+        name: "{{ proj_shared }}"
+        config:
+          features.images: false
+
+    - name: "PB1: check mode predicts the public image through that project"
+      smcavoy.lxd.lxd_image:
+        project: "{{ proj_shared }}"
+        aliases:
+          - name: "{{ pub_alias }}"
+        public: true
+      check_mode: true
+      register: pb1_check
+
+    - name: "PB1: make the published image public through that project"
+      smcavoy.lxd.lxd_image:
+        project: "{{ proj_shared }}"
+        aliases:
+          - name: "{{ pub_alias }}"
+        public: true
+      register: pb1_result
+
+    - name: "PB1: read the image in the default project"
+      ansible.builtin.uri:
+        url: "{{ lxd_url }}/1.0/images/{{ im3_result.image.fingerprint }}"
+      register: pb1_server
+      until: pb1_server is not failed
+      retries: 3
+      delay: 2
+
+    - name: "PB2: run PB1 again"
+      smcavoy.lxd.lxd_image:
+        project: "{{ proj_shared }}"
+        aliases:
+          - name: "{{ pub_alias }}"
+        public: true
+      register: pb2_result
+
+    - name: "PB3: make the image private again through that project"
+      smcavoy.lxd.lxd_image:
+        project: "{{ proj_shared }}"
+        aliases:
+          - name: "{{ pub_alias }}"
+        public: false
+      register: pb3_result
+
+    - name: "PB1 to PB3: public works through a project that uses the images of the default project"
+      ansible.builtin.assert:
+        that:
+          - pb1_check is changed
+          - pb1_result is changed
+          - pb1_result.image.public
+          - pb1_result.image.fingerprint == im3_result.image.fingerprint
+          - pb1_server.json.metadata.public
+          - pb2_result is not changed
+          - pb3_result is changed
+          - not pb3_result.image.public
+
     - name: "IM1: make a temporary file for the unified tarball"
       ansible.builtin.tempfile:
         suffix: .tar.gz
@@ -327,6 +391,97 @@
         that:
           - im2_result is changed
           - im2_result.image.type == 'virtual-machine'
+
+    # A run that uploads the image and then fails on an alias leaves the image without the first alias of the task.
+    # LXD refuses a second upload of the same files, so the next run must find the image by the fingerprint of the files.
+    - name: "CV0: create a second project with its own image store"
+      smcavoy.lxd.lxd_project:
+        name: "{{ proj_cv }}"
+        config:
+          features.images: true
+
+    - name: "CV0: upload another image that holds an alias"
+      smcavoy.lxd.lxd_image:
+        project: "{{ proj_cv }}"
+        aliases:
+          - name: cv/a-held
+        source:
+          path: "{{ im1_file.path }}"
+
+    # The module makes the aliases in the order of their names, so cv/a-held fails before cv/web exists.
+    - name: "CV1: upload the split image with an alias that the other image holds"
+      smcavoy.lxd.lxd_image:
+        project: "{{ proj_cv }}"
+        aliases:
+          - name: cv/web
+          - name: cv/a-held
+        properties:
+          purpose: converge
+        source: "{{ upload }}"
+      register: cv1_result
+      ignore_errors: true
+
+    - name: "CV1: read the image that the failed run left"
+      ansible.builtin.uri:
+        url: "{{ lxd_url }}/1.0/images/{{ c2_result.image.fingerprint }}?project={{ proj_cv }}"
+      register: cv1_image
+      until: cv1_image is not failed
+      retries: 3
+      delay: 2
+
+    - name: "CV1: read the first alias of the task"
+      ansible.builtin.uri:
+        url: "{{ lxd_url }}/1.0/images/aliases/cv%2Fweb?project={{ proj_cv }}"
+      register: cv1_alias
+      until: cv1_alias is not failed
+      retries: 3
+      delay: 2
+
+    - name: "CV1: the run fails on the alias, and the image is there without an alias"
+      ansible.builtin.assert:
+        that:
+          - cv1_result is failed
+          - "'alias cv/a-held already points to image' in cv1_result.msg"
+          - cv1_image.status == 200
+          - cv1_image.json.metadata.aliases == []
+          - cv1_alias.status == 404
+
+    - name: "CV2: remove the alias from the other image"
+      smcavoy.lxd.lxd_image_alias:
+        project: "{{ proj_cv }}"
+        name: cv/a-held
+        state: absent
+
+    - name: "CV2: run CV1 again"
+      smcavoy.lxd.lxd_image:
+        project: "{{ proj_cv }}"
+        aliases:
+          - name: cv/web
+          - name: cv/a-held
+        properties:
+          purpose: converge
+        source: "{{ upload }}"
+      register: cv2_result
+
+    - name: "CV3: run it once more"
+      smcavoy.lxd.lxd_image:
+        project: "{{ proj_cv }}"
+        aliases:
+          - name: cv/web
+          - name: cv/a-held
+        properties:
+          purpose: converge
+        source: "{{ upload }}"
+      register: cv3_result
+
+    - name: "CV2 and CV3: the next run finishes the image that is there, and a further run makes no change"
+      ansible.builtin.assert:
+        that:
+          - cv2_result is changed
+          - cv2_result.image.fingerprint == c2_result.image.fingerprint
+          - cv2_result.image.aliases | map(attribute='name') | sort == ['cv/a-held', 'cv/web']
+          - cv2_result.image.properties.purpose == 'converge'
+          - cv3_result is not changed
 
     # IM6 needs internet. The sandbox reaches it through the NAT of the CI bridge.
     - name: "IM6: copy Alpine from the images registry into the test project"
@@ -428,6 +583,25 @@
         - up/unified
         - up/vm
         - up/registry
+      failed_when: false
+
+    - name: Remove the images of the second project
+      smcavoy.lxd.lxd_image:
+        project: "{{ proj_cv }}"
+        fingerprint: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ c2_result.image.fingerprint | default('none') }}"
+        - "{{ im3_result.image.fingerprint | default('none') }}"
+      failed_when: false
+
+    - name: Remove the second project and the project that uses the images of the default project
+      smcavoy.lxd.lxd_project:
+        name: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ proj_cv }}"
+        - "{{ proj_shared }}"
       failed_when: false
 
     - name: Remove the unified tarball

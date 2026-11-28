@@ -138,7 +138,8 @@ options:
   public:
     description:
       - Whether clients without trust can download the image.
-      - Only the V(default) project accepts V(true).
+      - LXD accepts V(true) only for an image of the V(default) project. A project with C(features.images=false) uses the images of the
+        V(default) project, so V(true) works there too. A project with its own images refuses it.
     type: bool
   auto_update:
     description:
@@ -230,11 +231,12 @@ image:
     expires_at: "0001-01-01T00:00:00Z"
 """
 
+import hashlib
 import os
 import typing as t
 import uuid
 
-from ansible_collections.smcavoy.lxd.plugins.module_utils._client import ChainedReader, LXDClientError, api_path
+from ansible_collections.smcavoy.lxd.plugins.module_utils._client import CHUNK_SIZE, ChainedReader, LXDClientError, LXDNotFoundError, api_path
 from ansible_collections.smcavoy.lxd.plugins.module_utils._config import merge_config, normalize_config
 from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModule
 from ansible_collections.smcavoy.lxd.plugins.module_utils._time import format_time, parse_time
@@ -265,10 +267,31 @@ class ImageModule:
                 self.expires = parse_time(params["expires_at"])
             except ValueError:
                 mod.fail("expires_at must be an RFC 3339 time")
-        if params["public"] and (params["project"] or "default") != "default":
-            mod.fail("public images are only allowed in the default project")
         if not params["fingerprint"] and not self.aliases:
             mod.fail("give fingerprint or at least one alias, so the module can find the image")
+
+    def check_public(self) -> None:
+        """Fail before any change when the task wants a public image in a project that has its own images.
+
+        LXD marks an image public only in the default project. A project with features.images=false has no images of its
+        own: LXD uses the default project for them, and accepts a public image through such a project.
+        """
+        project = self.mod.params["project"] or "default"
+        if not self.mod.params["public"] or project == "default":
+            return
+        try:
+            info, _etag = self.mod.client.get(api_path("projects", project))
+        except LXDNotFoundError as exc:
+            raise LXDClientError(f'Project "{project}" does not exist. Check the project option.', 404) from exc
+        except LXDClientError:
+            # For example an identity that cannot read the project. Do not guess: LXD answers the request.
+            return
+        own_images = str(((info or {}).get("config") or {}).get("features.images") or "").lower() in ("true", "1", "yes", "on")
+        if own_images:
+            self.mod.fail(
+                f"public images are only allowed in the default project, or in a project that uses its images (features.images=false). "
+                f"The project {project} has its own images."
+            )
 
     # Find
 
@@ -286,6 +309,45 @@ class ImageModule:
             if "more than one" in exc.message.lower() or "multiple" in exc.message.lower():
                 self.mod.fail(f"fingerprint prefix {fingerprint} matches more than one image")
             raise
+
+    def find_by_source(self, form: str) -> tuple[dict[str, t.Any] | None, str | None]:
+        """Find the image of a file source by the fingerprint of its files.
+
+        A run that uploaded the image and then failed (for example on an alias) leaves the image without the first alias of
+        the task. LXD refuses a second upload of the same files. So the module takes the image that is there, and only
+        finishes the settings and the aliases.
+        """
+        source = self.mod.params["source"] or {}
+        if form == "unified":
+            paths = [source["path"]]
+        elif form == "split":
+            paths = [source["metadata_path"], source["rootfs_path"]]
+        else:
+            # The other sources do not tell the fingerprint before LXD makes the image.
+            return None, None
+        # LXD names an image by the SHA-256 of its file. For a split image: of the metadata file, then the root file system file.
+        digest = hashlib.sha256()
+        for path in paths:
+            try:
+                with open(path, "rb") as handle:
+                    while True:
+                        chunk = handle.read(CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+            except OSError as exc:
+                if self.mod.check_mode:
+                    # An earlier task of the play can be the one that makes the file.
+                    return None, None
+                self.mod.fail(f"cannot read {path}: {exc}")
+        current, etag = self.mod.client.get_or_none(api_path("images", digest.hexdigest()), self.mod.query())
+        if current is not None and current.get("cached"):
+            self.mod.warn(
+                f"The image {current.get('fingerprint')} of the source files is in the image store as a cached image: LXD downloaded it for an "
+                "instance. LXD refuses an upload of the same files, so the module uses that image. LXD removes a cached image that no instance "
+                "uses for the number of days in images.remote_cache_expiry."
+            )
+        return current, etag
 
     # Create
 
@@ -446,11 +508,13 @@ class ImageModule:
 
     def present(self) -> None:
         """Make sure that the image exists with the wanted settings."""
+        self.check_public()
         current, etag = self.find()
         if current is None:
             if not self.mod.params["source"]:
                 self.mod.fail("image not found and no source given")
-            self.source_form()
+            current, etag = self.find_by_source(self.source_form())
+        if current is None:
             if self.mod.check_mode:
                 predicted: dict[str, t.Any] = {
                     "fingerprint": self.mod.params["fingerprint"] or "unknown",

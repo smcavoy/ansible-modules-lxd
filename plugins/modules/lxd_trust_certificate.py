@@ -51,6 +51,8 @@ options:
   type:
     description:
       - The certificate type.
+      - The module uses it only when it adds the entry. LXD does not change the type of an entry.
+        On an existing entry, the module warns and ignores a different value.
     type: str
     choices: ["client", "metrics"]
     default: client
@@ -109,6 +111,7 @@ import typing as t
 
 from ansible_collections.smcavoy.lxd.plugins.module_utils._client import api_path
 from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModule
+from ansible_collections.smcavoy.lxd.plugins.module_utils._resource import warn_create_only
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
@@ -157,12 +160,13 @@ class TrustCertificateModule:
         }
 
     def wanted(self, current: dict[str, t.Any]) -> dict[str, t.Any]:
-        """Return the managed fields after the task."""
+        """Return the managed fields after the task. An entry that exists keeps its type: LXD does not change it."""
         params = self.mod.params
         new = self.view(current)
         if params["name"] is not None:
             new["name"] = params["name"]
-        new["type"] = params["type"]
+        if not current:
+            new["type"] = params["type"]
         new["restricted"] = params["restricted"]
         new["projects"] = sorted(set(params["projects"] or [])) if params["restricted"] else []
         return new
@@ -189,6 +193,8 @@ class TrustCertificateModule:
             body = dict(after, certificate=pem_body(params["certificate"]))
             self.mod.write("POST", "/1.0/certificates", body=body)
             self.mod.exit(True, before={}, after=after, certificate=self.final(dict(after, fingerprint=self.fingerprint)))
+        # LXD answers 403 "The certificate type cannot be changed" to another type.
+        warn_create_only(self.mod, current, {"type": current.get("type") or "client"})
         before, after = self.view(current), self.wanted(current)
         if before == after:
             self.mod.exit(False, before=before, after=after, certificate=current)
