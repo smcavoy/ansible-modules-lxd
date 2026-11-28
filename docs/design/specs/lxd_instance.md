@@ -50,11 +50,13 @@ Source forms. `source` holds exactly one form:
 | Form | Keys | Request `source` |
 |---|---|---|
 | Image | `image` (alias or fingerprint), optional `image_registry`, `project` | `type: image`, with `alias` or `fingerprint`. |
-| Copy | `instance`, optional `snapshot`, `project`, `instance_only`, `refresh` | `type: copy`, `source: <name>` or `<name>/<snapshot>`. |
+| Copy | `instance`, optional `snapshot`, `project`, `instance_only` | `type: copy`, `source: <name>` or `<name>/<snapshot>`. |
 | Empty | `empty: true` | `type: none`. |
 | Backup | `backup_path` on the controller, optional `pool` | No JSON. A binary `POST /1.0/instances` with the file, `X-LXD-name`, and `X-LXD-pool`. Then the module applies the managed fields like an update. Needs `container_backup` and `backup_override_name`, and `container_backup_override_pool` for `pool`. |
 
 Without `image_registry`, an image source uses the local image store.
+A copy has no `refresh` key. The module does not implement the refresh of an existing copy (`source.refresh` of the LXD API):
+`source` applies only on create, and on an existing instance the module warns and ignores it.
 
 Wait conditions:
 
@@ -226,3 +228,4 @@ GPU, PCI, USB, SR-IOV, and InfiniBand devices. Live migration between members. S
 
 1. Should `state` default to `started`, as here, or to `present`? The community.general module uses `started`.
 2. Should a different `target` on an existing instance move it? This spec warns only. A move is a rename-like action that the plan leaves out.
+3. Should the copy source get `refresh`, to update an existing copy from its source? An earlier text of this spec listed the key. The module never had it.
