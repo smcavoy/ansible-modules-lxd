@@ -110,13 +110,15 @@ Fixture: `lxd/standalone`. Standard cases C1 to C5 and C9 to C12 for `tls`. Skip
 | AID2 | A new client joins with the token. | The new client gets `auth: trusted`. |
 | AID3 | A bearer identity with a group. | The identity has the group. |
 | AID4 | Groups in another order make no change. | `changed` is false. |
-| AID5 | `oidc` create fails. | `msg` holds `login`. |
+| AID5 | `oidc` create fails. Target `lxd_auth_oidc`. | `msg` holds `login`. |
 | AID6 | The alias `type` gives the same result as `authentication_method`. | `changed` is false and `identity` is the same. |
 | AID7 | Both names in one task. | Ansible uses the value of the alias `type` and warns. |
+| AID8 | The groups of an OIDC identity that a login made. Target `lxd_auth_oidc`. | Check mode changes nothing. The identity has the group. A second run and a run without `groups` make no change. |
+| AID9 | The delete of the OIDC identity. Target `lxd_auth_oidc`. | The identity is gone. A second delete makes no change. |
 
 ## 12. Hardware exceptions
 
-OIDC identities need an identity provider. See section 13 of the testing framework.
+None. An OIDC identity needs a login through an identity provider. The target `lxd_auth_oidc` starts a test provider on the machine that runs the tests and logs in. See section 13 of the testing framework.
 
 ## 13. Open questions
 
@@ -126,3 +128,5 @@ None.
 
 1. A restricted identity that asks for a project outside its groups gets `Not Found`, not `Forbidden`.
 2. LXD can reset the connection right after a change to an identity. The client sends a `GET` once more after a connection error.
+3. LXD 6.10.2 (snap channel `6/candidate`, 2026-11-28) makes an OIDC identity at the first request with an access token of the issuer. LXD sends the token to the `userinfo` endpoint of the issuer and reads the claims `sub`, `email`, `email_verified` and `name`. The `id` of the identity is the email address. A login without `email_verified: true` answers 403. The request needs a `User-Agent` of the form `LXD <version> (<os>; <arch>) (cookiejar)`.
+4. LXD removes the permissions on an identity when the identity is deleted.
