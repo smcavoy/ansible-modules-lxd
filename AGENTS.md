@@ -215,6 +215,12 @@ Found on 2026-11-28, on LXD 6.10.2.
   store is a `certificate` entity; the wrong type answers "Failed finding entity ID". A volume on a member-local
   pool of a cluster needs `target` in the URL, and LXD returns the query as `project=...&target=...`. A placement
   group needs a cluster.
+- Buckets. Only a `cephobject` pool has buckets: LXD 6.8 removed the local buckets, MinIO and
+  `core.storage_buckets_address`. A bucket has no cluster member (`location` is empty, also in a cluster), so the
+  URL of a bucket in a permission never has `target`, and `storage_volume` is the only type with that field. LXD
+  refuses a bucket URL with `target`: "Failed finding entity ID" with `can_view`, and with another entitlement "the
+  entity cannot be viewed by the group", so the hint of `lxd_auth_group` about the view of the project is wrong in
+  that one case. One object gateway endpoint serves one `cephobject` pool.
 - OIDC. LXD makes an OIDC identity at the first request with `Authorization: Bearer <access token>`. It sends the
   token to the `userinfo` endpoint of the issuer and does not read it, so an opaque token works. The claims `sub`,
   `email` and `email_verified: true` are required (the snap of `6/candidate` refuses a login without
