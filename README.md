@@ -22,6 +22,16 @@ Or from this repository: `ansible-galaxy collection install git+https://github.c
 Report a defect or ask for a feature in the [issues](https://github.com/smcavoy/ansible-modules-lxd/issues) on GitHub.
 `CONTRIBUTING.md` explains how to send a change. `SECURITY.md` explains how to report a security problem.
 
+## Versions and support
+
+- The versions follow [semantic versioning](https://semver.org/). From 1.0.0, a change that breaks tasks comes only
+  with a new major version.
+- The collection is tested with ansible-core 2.19 on Python 3.11, ansible-core 2.20 and 2.21 on Python 3.12, and
+  ansible-core 2.22 on Python 3.13.
+- The integration tests run on LXD 6.10.2.
+- Releases have no fixed schedule. Fixes go into the newest release only.
+- `CHANGELOG.md` lists the changes of each release.
+
 ## Modules
 
 | Module | Purpose |
