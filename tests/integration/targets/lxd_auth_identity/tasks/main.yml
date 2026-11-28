@@ -146,12 +146,34 @@
         name: "{{ idn }}-pending"
         pending: true
       register: aid1_result
-    - name: "AID1: the module returns a join token"
+    - name: "AID1: run it again"
+      smcavoy.lxd.lxd_auth_identity:
+        type: "tls"
+        name: "{{ idn }}-pending"
+        pending: true
+      register: aid1b_result
+    - name: "AID1: the module returns a join token, and a second run makes no change, no token and no warning"
       ansible.builtin.assert:
         that:
           - aid1_result is changed
           - aid1_result.join_token | length > 20
           - (aid1_result.join_token | b64decode | from_json).client_name == idn ~ '-pending'
+          - aid1_result.identity.type is search('pending')
+          - aid1b_result is not changed
+          - aid1b_result.join_token is not defined
+          - aid1b_result.warnings | default([]) | select('search', 'applies only on create') | list | length == 0
+    - name: "AID2: pending on the identity that has a certificate"
+      smcavoy.lxd.lxd_auth_identity:
+        type: "tls"
+        name: "{{ idn }}"
+        pending: true
+      register: aid2_result
+    - name: "AID2: the module warns and changes nothing"
+      ansible.builtin.assert:
+        that:
+          - aid2_result is not changed
+          - aid2_result.join_token is not defined
+          - aid2_result.warnings | default([]) | select('search', 'pending applies only on create') | list | length == 1
     - name: "AID1: remove the pending identity"
       smcavoy.lxd.lxd_auth_identity:
         type: "tls"

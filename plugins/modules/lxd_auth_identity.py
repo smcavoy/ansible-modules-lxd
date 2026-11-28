@@ -59,8 +59,9 @@ options:
     type: str
   pending:
     description:
-      - For O(type=tls), create a pending identity and return a join token.
-      - The module uses it only when it creates the identity.
+      - For O(type=tls), create a pending identity and return a join token. The join token is a secret.
+      - The module uses it only when it creates the identity. On an identity that no longer waits for its token, the module warns
+        and ignores V(true).
       - Mutually exclusive with O(certificate).
     type: bool
     default: false
@@ -73,6 +74,9 @@ options:
       client: A client of the main API.
       devlxd: A client of the guest API C(/dev/lxd).
     default: client
+notes:
+  - The join token is a secret. It appears only in the result of the run that creates the pending identity.
+    Use C(no_log=true) on the task.
 seealso:
   - module: smcavoy.lxd.lxd_auth_group
 """
@@ -92,6 +96,7 @@ EXAMPLES = r"""
     name: bob
     pending: true
   register: bob_identity
+  no_log: true
 
 - name: Remove the identity
   smcavoy.lxd.lxd_auth_identity:
@@ -118,6 +123,7 @@ identity:
 join_token:
   description:
     - The join token of a new pending TLS identity. Only on the run that creates it.
+    - This is a secret.
   returned: when O(pending=true) creates the identity
   type: str
   sample: eyJjbGllbnRfbmFtZSI6...
@@ -138,6 +144,7 @@ if t.TYPE_CHECKING:  # pragma: no cover
 
 FIELDS = ("groups", "fingerprint")
 BEARER_TYPES = {"client": "Client token bearer", "devlxd": "DevLXD token bearer"}
+PENDING_SUFFIX = "(pending)"
 
 
 def fingerprint(pem: str | None) -> str | None:
@@ -186,7 +193,9 @@ class IdentityModule:
         current, etag = self.read()
         if current is None:
             self.create()
-        warn_create_only(self.mod, current, {"pending": False if not params["pending"] else None})
+        if params["pending"]:
+            # A pending identity has a type such as "Client certificate (pending)". A new run of the task that made it is no change.
+            warn_create_only(self.mod, current, {"pending": str(current.get("type") or "").endswith(PENDING_SUFFIX)})
         plan = Plan(dict(current, groups=sorted(current.get("groups") or [])), FIELDS)
         if params["groups"] is not None:
             plan.set("groups", sorted(set(params["groups"])))
