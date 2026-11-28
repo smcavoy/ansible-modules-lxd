@@ -114,6 +114,14 @@ class FakeLXD:
         scoped = len(parts) > 2 and parts[2] in PROJECT_SCOPED
         return f"{project or 'default'}:{path}" if scoped else f"default:{path}"
 
+    def image_project(self, project: str | None) -> str:
+        """Return the project that holds the images of O(project): the default project when it has features.images=false, as in LXD.
+
+        LXD writes features.images into every project. A test project without the key has its own images here.
+        """
+        config = (self.objects.get(f"default:/1.0/projects/{project}") or {}).get("config") or {}
+        return "default" if not project or str(config.get("features.images") or "").lower() == "false" else project
+
     def add(self, path: str, obj: dict[str, t.Any], project: str | None = None) -> None:
         self.objects[self.key(path, project)] = copy.deepcopy(obj)
 
@@ -195,6 +203,10 @@ class FakeLXD:
         if project and project != "default" and not path.startswith("/1.0/projects") and self.get(f"/1.0/projects/{project}") is None:
             return self.error(404, "Project not found")
         parts = path.split("/")
+        if len(parts) > 2 and parts[2] == "images":
+            project = self.image_project(project)
+            if len(parts) == 4 and method in ("PUT", "PATCH") and (body or {}).get("public") and project != "default":
+                return self.error(400, "Images can only be marked public in the default project")
         if len(parts) == 5 and parts[2] == "instances" and parts[4] == "state":
             return self.instance_state(method, "/".join(parts[:4]), project, body)
         if len(parts) == 5 and parts[2] == "instances" and parts[4] == "rebuild" and method == "POST":

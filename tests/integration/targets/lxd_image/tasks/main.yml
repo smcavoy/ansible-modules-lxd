@@ -23,7 +23,8 @@
     up_alias: up/alpine
     ct: "t-{{ lxd_run_id }}-imgpub"
     pub_alias: "t-{{ lxd_run_id }}/published"
-    # A second project with its own image store.
+    # A project that uses the images of the default project, and a second project with its own image store.
+    proj_shared: "t-{{ lxd_run_id }}-imgsh"
     proj_cv: "t-{{ lxd_run_id }}-imgcv"
     upload:
       metadata_path: "{{ lxd_image_ct_meta }}"
@@ -280,6 +281,67 @@
           - im3_result.image.fingerprint != c2_result.image.fingerprint
           - im3_again is not changed
 
+    # LXD marks an image public only in the default project. A project with features.images=false has no images of
+    # its own: LXD uses the default project, so the module must not refuse public there.
+    - name: "PB0: create a project that uses the images of the default project"
+      smcavoy.lxd.lxd_project:
+        name: "{{ proj_shared }}"
+        config:
+          features.images: false
+
+    - name: "PB1: check mode predicts the public image through that project"
+      smcavoy.lxd.lxd_image:
+        project: "{{ proj_shared }}"
+        aliases:
+          - name: "{{ pub_alias }}"
+        public: true
+      check_mode: true
+      register: pb1_check
+
+    - name: "PB1: make the published image public through that project"
+      smcavoy.lxd.lxd_image:
+        project: "{{ proj_shared }}"
+        aliases:
+          - name: "{{ pub_alias }}"
+        public: true
+      register: pb1_result
+
+    - name: "PB1: read the image in the default project"
+      ansible.builtin.uri:
+        url: "{{ lxd_url }}/1.0/images/{{ im3_result.image.fingerprint }}"
+      register: pb1_server
+      until: pb1_server is not failed
+      retries: 3
+      delay: 2
+
+    - name: "PB2: run PB1 again"
+      smcavoy.lxd.lxd_image:
+        project: "{{ proj_shared }}"
+        aliases:
+          - name: "{{ pub_alias }}"
+        public: true
+      register: pb2_result
+
+    - name: "PB3: make the image private again through that project"
+      smcavoy.lxd.lxd_image:
+        project: "{{ proj_shared }}"
+        aliases:
+          - name: "{{ pub_alias }}"
+        public: false
+      register: pb3_result
+
+    - name: "PB1 to PB3: public works through a project that uses the images of the default project"
+      ansible.builtin.assert:
+        that:
+          - pb1_check is changed
+          - pb1_result is changed
+          - pb1_result.image.public
+          - pb1_result.image.fingerprint == im3_result.image.fingerprint
+          - pb1_server.json.metadata.public
+          - pb2_result is not changed
+          - pb3_result is changed
+          - not pb3_result.image.public
+
     - name: "IM1: make a temporary file for the unified tarball"
       ansible.builtin.tempfile:
         suffix: .tar.gz
@@ -533,10 +595,13 @@
         - "{{ im3_result.image.fingerprint | default('none') }}"
       failed_when: false
 
-    - name: Remove the second project
+    - name: Remove the second project and the project that uses the images of the default project
       smcavoy.lxd.lxd_project:
-        name: "{{ proj_cv }}"
+        name: "{{ item }}"
         state: absent
+      loop:
+        - "{{ proj_cv }}"
+        - "{{ proj_shared }}"
       failed_when: false
 
     - name: Remove the unified tarball

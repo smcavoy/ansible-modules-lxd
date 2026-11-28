@@ -244,6 +244,51 @@ def test_check_mode_does_not_need_the_source_file(lxd, run):
     assert result["image"]["fingerprint"] == "unknown"
 
 
+def test_public_in_a_project_that_uses_the_images_of_the_default_project(server, run, tarball):
+    """A project with features.images=false has no images of its own. LXD marks the image of the default project public."""
+    server.add("/1.0/projects/shared", {"name": "shared", "config": {"features.images": "false"}, "description": ""})
+    fingerprint = hashlib.sha256(tarball.read_bytes()).hexdigest()
+    args = {"project": "shared", "aliases": [{"name": "alpine"}], "source": {"path": str(tarball)}, "public": True}
+
+    result = run(lxd_image, args, check_mode=True)
+    assert result.get("failed") is not True, result
+    assert result["changed"] is True
+    assert server.writes() == []
+
+    result = run(lxd_image, args)
+    assert result.get("failed") is not True, result
+    assert result["changed"] is True
+    assert result["image"]["public"] is True
+    # The image is the one of the default project.
+    assert server.get(f"/1.0/images/{fingerprint}")["public"] is True
+
+    del server.requests[:]
+    result = run(lxd_image, args)
+    assert result["changed"] is False, result
+    assert server.writes() == []
+
+    result = run(lxd_image, {"project": "shared", "fingerprint": fingerprint, "public": False})
+    assert result["changed"] is True, result
+    assert server.get(f"/1.0/images/{fingerprint}")["public"] is False
+
+
+def test_public_in_a_project_with_its_own_images_fails_before_the_upload(lxd, run, tarball):
+    lxd.add("/1.0/projects/own", {"name": "own", "config": {"features.images": "true"}, "description": ""})
+    result = run(lxd_image, {"project": "own", "aliases": [{"name": "alpine"}], "source": {"path": str(tarball)}, "public": True})
+    assert result.get("failed") is True, result
+    assert "public images are only allowed in the default project" in result["msg"]
+    assert "The project own has its own images" in result["msg"]
+    assert lxd.writes() == []
+    assert lxd.image_uploads == []
+
+
+def test_public_in_a_project_that_does_not_exist(lxd, run, tarball):
+    result = run(lxd_image, {"project": "nope", "aliases": [{"name": "alpine"}], "source": {"path": str(tarball)}, "public": True})
+    assert result.get("failed") is True, result
+    assert 'Project "nope" does not exist' in result["msg"]
+    assert lxd.writes() == []
+
+
 def test_delete_by_alias(server, run, tarball):
     run(lxd_image, {"aliases": [{"name": "alpine"}], "source": {"path": str(tarball)}})
     fingerprint = alias_target(server, "alpine")
@@ -276,7 +321,8 @@ def test_image_from_an_instance_sends_the_source(lxd, run):
     ids=["no-key", "public-in-project", "no-source", "two-forms", "split-half", "registry-no-alias", "unreadable", "bad-expiry"],
 )
 def test_image_errors(lxd, run, args, text):
-    lxd.add("/1.0/projects/web", {"name": "web", "config": {}, "description": ""})
+    # As LXD makes a project: with its own images.
+    lxd.add("/1.0/projects/web", {"name": "web", "config": {"features.images": "true"}, "description": ""})
     result = run(lxd_image, args)
     assert result.get("failed") is True, result
     assert text in result["msg"]

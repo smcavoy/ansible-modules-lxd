@@ -138,7 +138,8 @@ options:
   public:
     description:
       - Whether clients without trust can download the image.
-      - Only the V(default) project accepts V(true).
+      - LXD accepts V(true) only for an image of the V(default) project. A project with C(features.images=false) uses the images of the
+        V(default) project, so V(true) works there too. A project with its own images refuses it.
     type: bool
   auto_update:
     description:
@@ -235,7 +236,7 @@ import os
 import typing as t
 import uuid
 
-from ansible_collections.smcavoy.lxd.plugins.module_utils._client import CHUNK_SIZE, ChainedReader, LXDClientError, api_path
+from ansible_collections.smcavoy.lxd.plugins.module_utils._client import CHUNK_SIZE, ChainedReader, LXDClientError, LXDNotFoundError, api_path
 from ansible_collections.smcavoy.lxd.plugins.module_utils._config import merge_config, normalize_config
 from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModule
 from ansible_collections.smcavoy.lxd.plugins.module_utils._time import format_time, parse_time
@@ -266,10 +267,31 @@ class ImageModule:
                 self.expires = parse_time(params["expires_at"])
             except ValueError:
                 mod.fail("expires_at must be an RFC 3339 time")
-        if params["public"] and (params["project"] or "default") != "default":
-            mod.fail("public images are only allowed in the default project")
         if not params["fingerprint"] and not self.aliases:
             mod.fail("give fingerprint or at least one alias, so the module can find the image")
+
+    def check_public(self) -> None:
+        """Fail before any change when the task wants a public image in a project that has its own images.
+
+        LXD marks an image public only in the default project. A project with features.images=false has no images of its
+        own: LXD uses the default project for them, and accepts a public image through such a project.
+        """
+        project = self.mod.params["project"] or "default"
+        if not self.mod.params["public"] or project == "default":
+            return
+        try:
+            info, _etag = self.mod.client.get(api_path("projects", project))
+        except LXDNotFoundError as exc:
+            raise LXDClientError(f'Project "{project}" does not exist. Check the project option.', 404) from exc
+        except LXDClientError:
+            # For example an identity that cannot read the project. Do not guess: LXD answers the request.
+            return
+        own_images = str(((info or {}).get("config") or {}).get("features.images") or "").lower() in ("true", "1", "yes", "on")
+        if own_images:
+            self.mod.fail(
+                f"public images are only allowed in the default project, or in a project that uses its images (features.images=false). "
+                f"The project {project} has its own images."
+            )
 
     # Find
 
@@ -486,6 +508,7 @@ class ImageModule:
 
     def present(self) -> None:
         """Make sure that the image exists with the wanted settings."""
+        self.check_public()
         current, etag = self.find()
         if current is None:
             if not self.mod.params["source"]:
