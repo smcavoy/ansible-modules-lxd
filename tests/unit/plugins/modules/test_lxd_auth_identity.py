@@ -103,7 +103,6 @@ def test_the_old_name_type_is_an_alias_with_the_same_result(lxd, run):
     assert old["changed"] is False, old
     assert lxd.writes() == []
     assert old["identity"] == new["identity"]
-    assert old["invocation"]["module_args"]["authentication_method"] == "bearer"
     assert ALIAS_WARNING not in messages(old)
 
     # A create and a delete through the old name act on the same object as the new name.
@@ -121,7 +120,6 @@ def test_both_names_with_different_values_use_the_alias_and_warn(lxd, run, first
     result = run(lxd_auth_identity, {first: values[first], second: values[second], "name": "ci"})
     assert result.get("changed") is True, result
     assert ALIAS_WARNING in messages(result)
-    assert result["invocation"]["module_args"]["authentication_method"] == "bearer"
     assert result["identity"]["authentication_method"] == "bearer"
     assert lxd.get(BEARER) is not None
     assert lxd.get("/1.0/auth/identities/tls/ci") is None

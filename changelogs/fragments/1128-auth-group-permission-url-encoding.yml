@@ -1,3 +1,4 @@
+---
 bugfixes:
   - >-
     lxd_auth_group - a permission ``url`` whose entity name holds a reserved character now works. LXD returns such a

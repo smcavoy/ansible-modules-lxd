@@ -1,3 +1,4 @@
+---
 breaking_changes:
   - >-
     lxd_auth_group - the return value ``auth_group`` has the new name ``group``. The old key is gone. The new name

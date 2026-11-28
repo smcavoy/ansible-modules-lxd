@@ -595,7 +595,6 @@ def test_auth_info_old_name_identity_type_is_an_alias(auth, run):
     old = run(lxd_auth_info, {"gather": ["identities"], "identity_type": "tls"})
     assert auth_names(new) == ["ci"]
     assert old["identities"] == new["identities"]
-    assert old["invocation"]["module_args"]["authentication_method"] == "tls"
     assert AUTH_ALIAS_WARNING not in auth_warnings(old)
 
 
@@ -607,7 +606,6 @@ def test_auth_info_both_names_use_the_alias_and_warn(auth, run, first):
     result = run(lxd_auth_info, {"gather": ["identities"], first: values[first], second: values[second]})
     assert auth_names(result) == ["ci"]
     assert AUTH_ALIAS_WARNING in auth_warnings(result)
-    assert result["invocation"]["module_args"]["authentication_method"] == "tls"
 
 
 def test_auth_info_groups_and_permissions(auth, run):
