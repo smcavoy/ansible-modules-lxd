@@ -621,7 +621,6 @@ The spec for each module must say how other tests cover the feature.
 | Fibre Channel and NVMe over Fabrics | `lxd_storage_pool` | Needs a SAN. | Unit tests. |
 | Ceph RBD mirroring for replicators | `lxd_replicator` | Needs two Ceph clusters. Too large for one host. | Replicator tests with `dir` pools. |
 | ACME server certificates | `lxd_server_config` | Needs public DNS and port 80. | Config key tests only. |
-| OIDC identities | `lxd_auth_identity`, `lxd_auth_identity_provider_group` | Needs an identity provider. LXD creates OIDC identities only at login. | Unit tests. Add an IdP fixture later if needed. |
 | Changed block tracking | `lxd_storage_volume`, `lxd_instance_snapshot` | Feature preview. Must not be on in production LXD. | Out of scope. |
 | Live migration of VMs between members | `lxd_instance`, `lxd_cluster_member` | Needs VMs inside VMs inside a cluster. Possible but slow. | Mark `lxd/needs/vm` and run each night only. |
 
@@ -634,6 +633,8 @@ Features that look like exceptions but are testable:
 | `unix-char`, `unix-block`, `unix-hotplug` devices | Use `/dev/null` and loop devices in the sandbox. |
 | `zfs`, `btrfs`, `lvm`, `dir` pools | Loop-backed pools in the sandbox. |
 | `ceph`, `cephfs`, `cephobject` pools and buckets | The `ceph` fixture. |
+| A permission of an authorization group on a bucket | The target `lxd_storage_bucket` on the `ceph` fixture (cases BP1 to BP4). |
+| OIDC identities | The target `lxd_auth_oidc`. LXD creates an OIDC identity only at a login. The target starts a small OpenID Connect provider on the runner (`files/oidc_provider.py`, Python standard library only), sets it as `oidc.issuer` of the sandbox, gets an access token from the provider, and sends one request with the token to LXD. The sandbox must be able to open a connection to the runner. The target restores the `oidc.*` keys of the server at its end. |
 | OVN networks, forwards, load balancers, peers | The `cluster_ovn` fixture. |
 | VM instances | Nested KVM in the sandbox. |
 

@@ -101,6 +101,9 @@ Fixture: `lxd/ceph`. Standard cases C1 to C12.
 
 The `ceph` fixture needs a RADOS gateway for `cephobject`. Add `microceph enable rgw` to the fixture.
 
+The target also holds the cases BP1 to BP4 of `lxd_auth_group`: a permission of an authorization group on a bucket of a project that is not
+`default`. Only this fixture has a bucket. The spec of `lxd_auth_group` lists the cases.
+
 ## 12. Hardware exceptions
 
 None, after the fixture adds the RADOS gateway.

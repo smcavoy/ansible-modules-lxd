@@ -1,0 +1,442 @@
+# Goal: after a login through a test OpenID Connect provider, the auth modules read, change, and delete the OIDC identity and grant a permission on it.
+---
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# LXD creates an OIDC identity only at a login. So this target starts a small provider on the machine that runs the
+# tests (files/oidc_provider.py), sets it as the issuer of the LXD server, and logs in with an access token.
+# The LXD server must be able to open a connection to the machine that runs the tests.
+- name: Run the tests with an OIDC identity
+  module_defaults:
+    group/smcavoy.lxd.lxd:
+      url: "{{ lxd_url }}"
+      client_cert: "{{ lxd_client_cert }}"
+      client_key: "{{ lxd_client_key }}"
+      server_cert: "{{ lxd_server_cert }}"
+  vars:
+    oi_provider: "{{ role_path }}/files/oidc_provider.py"
+    oi_email: "t-{{ lxd_run_id }}-alice@example.org"
+    oi_email_unverified: "t-{{ lxd_run_id }}-bob@example.org"
+    oi_grp: "t-{{ lxd_run_id }}-oi-grp"
+    oi_mapped: "t-{{ lxd_run_id }}-oi-map"
+    # The name of the group at the provider. It comes to LXD in the claim "groups".
+    oi_idp_group: "t-{{ lxd_run_id }}-oi-ops"
+    oi_identity_url: "/1.0/auth/identities/oidc/t-{{ lxd_run_id }}-alice@example.org"
+    # LXD takes an access token only from a client that says that it keeps cookies.
+    oi_agent: "LXD 6.10 (Linux; x86_64) (cookiejar)"
+    # The permission on the identity, as LXD returns it.
+    oi_permission:
+      - entity_type: identity
+        url: "{{ oi_identity_url }}"
+        entitlement: can_view
+    oi_keys: ["oidc.issuer", "oidc.client.id", "oidc.groups.claim"]
+  block:
+    - name: "Read the server config, to restore the OIDC keys at the end"
+      smcavoy.lxd.lxd_server_info:
+      register: oi_before
+    - name: "Make a folder for the files of the provider"
+      ansible.builtin.tempfile:
+        state: directory
+      register: oi_dir
+    - name: "Make a password for the users of the provider"
+      ansible.builtin.set_fact:
+        oi_password: "{{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) }}"
+      no_log: true
+    - name: "Write the users of the provider: one with a verified email address, one with an email address that is not verified"
+      ansible.builtin.copy:
+        dest: "{{ oi_dir.path }}/users.json"
+        mode: "0600"
+        content: "{{ oi_users | to_json }}"
+      vars:
+        oi_users:
+          alice:
+            password: "{{ oi_password }}"
+            email: "{{ oi_email }}"
+            name: "Alice Test"
+            groups: ["{{ oi_idp_group }}"]
+          bob:
+            password: "{{ oi_password }}"
+            email: "{{ oi_email_unverified }}"
+            email_verified: false
+            name: "Bob Test"
+      no_log: true
+    - name: "Start the provider"
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "{{ oi_provider }}"
+          - start
+          - "{{ oi_dir.path }}/state.json"
+          - "{{ oi_dir.path }}/users.json"
+          - "{{ lxd_sandbox_ip }}"
+      changed_when: true
+      register: oi_start
+    - name: "Keep the issuer URL"
+      ansible.builtin.set_fact:
+        oi_issuer: "{{ (oi_start.stdout | from_json).issuer }}"
+    - name: "Make the groups: one for the identity, one for the mapping of the provider group"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ item }}"
+      loop: ["{{ oi_grp }}", "{{ oi_mapped }}"]
+
+    - name: "OI1: an issuer with no discovery document"
+      smcavoy.lxd.lxd_server_config:
+        config:
+          oidc.issuer: "{{ oi_issuer }}/none"
+          oidc.client.id: "lxd-test"
+      register: oi1_bad
+      ignore_errors: true
+    - name: "OI1: set the provider as the issuer"
+      smcavoy.lxd.lxd_server_config:
+        config:
+          oidc.issuer: "{{ oi_issuer }}"
+          oidc.client.id: "lxd-test"
+          oidc.groups.claim: "groups"
+      register: oi1_result
+    - name: "OI1: read the server"
+      smcavoy.lxd.lxd_server_info:
+      register: oi1_server
+    - name: "OI1: LXD refuses an issuer that it cannot read, and offers OIDC after it read the discovery document of the provider"
+      ansible.builtin.assert:
+        that:
+          - oi1_bad is failed
+          - "'Discovery has failed' in oi1_bad.msg"
+          - oi1_result is changed
+          - oi1_result.config['oidc.issuer'] == oi_issuer
+          - "'oidc' in oi1_server.server.auth_methods"
+
+    - name: "OI2: read the OIDC identities before the login"
+      smcavoy.lxd.lxd_auth_info:
+        gather: [identities]
+        authentication_method: oidc
+      register: oi2_info
+    - name: "OI2 and AID5: create the OIDC identity with the module"
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: oidc
+        name: "{{ oi_email }}"
+        groups: ["{{ oi_grp }}"]
+      register: oi2_create
+      ignore_errors: true
+    - name: "OI2: delete an OIDC identity that does not exist"
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: oidc
+        name: "{{ oi_email }}"
+        state: absent
+      register: oi2_absent
+    - name: "OI2 and AID5: no identity before the login, the module cannot create one, and a delete changes nothing"
+      ansible.builtin.assert:
+        that:
+          - oi_email not in (oi2_info.identities | map(attribute='id') | list)
+          - oi2_create is failed
+          - "'OIDC identities exist only after a login' in oi2_create.msg"
+          - oi2_absent is not changed
+
+    - name: "OI3: log in at the provider as each user"
+      ansible.builtin.uri:
+        url: "{{ oi_issuer }}/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          grant_type: password
+          username: "{{ item }}"
+          password: "{{ oi_password }}"
+      loop: [alice, bob]
+      register: oi3_tokens
+      retries: 3
+      delay: 2
+      until: oi3_tokens is not failed
+      no_log: true
+    - name: "OI3: ask LXD with the token of the user without a verified email address, of the user, and with a token that the provider does not know"
+      ansible.builtin.uri:
+        url: "{{ lxd_url }}/1.0"
+        ca_path: "{{ lxd_server_cert }}"
+        http_agent: "{{ oi_agent }}"
+        headers:
+          Authorization: "Bearer {{ item }}"
+        status_code: [200, 401, 403]
+      loop:
+        - "{{ oi3_tokens.results[1].json.access_token }}"
+        - "{{ oi3_tokens.results[0].json.access_token }}"
+        - "{{ oi3_tokens.results[0].json.access_token }}x"
+      register: oi3_login
+      retries: 3
+      delay: 2
+      until: oi3_login is not failed
+      no_log: true
+    - name: "OI3: log the answers of LXD without the tokens"
+      ansible.builtin.debug:
+        msg: >-
+          LXDTEST-FACT oidc login
+          unverified={{ oi3_login.results[0].status }} {{ oi3_login.results[0].json.error | default('') | to_json }}
+          user={{ oi3_login.results[1].status }} {{ oi3_login.results[1].json.metadata.auth_user_method | default('') }}
+          unknown={{ oi3_login.results[2].status }} {{ oi3_login.results[2].json.error | default('') | to_json }}
+    - name: "OI3: LXD trusts only the user with the verified email address"
+      ansible.builtin.assert:
+        that:
+          - oi3_login.results[0].status == 403
+          - "'Email must be verified' in oi3_login.results[0].json.error"
+          - oi3_login.results[1].status == 200
+          - oi3_login.results[1].json.metadata.auth == 'trusted'
+          - oi3_login.results[1].json.metadata.auth_user_method == 'oidc'
+          - oi3_login.results[1].json.metadata.auth_user_name == oi_email
+          - oi3_login.results[2].status == 401
+
+    - name: "AU7: read the OIDC identities"
+      smcavoy.lxd.lxd_auth_info:
+        gather: [identities]
+        authentication_method: oidc
+        include_effective_groups: true
+      register: au7_oidc
+    - name: "AU7: read all identities"
+      smcavoy.lxd.lxd_auth_info:
+        gather: [identities]
+      register: au7_all
+    - name: "AU7: read the TLS identities"
+      smcavoy.lxd.lxd_auth_info:
+        gather: [identities]
+        authentication_method: tls
+      register: au7_tls
+    - name: "AU7: the login made one identity; the filter oidc keeps it, the filter tls drops it, and the list without a filter holds both methods"
+      ansible.builtin.assert:
+        that:
+          - au7_oidc.identities | map(attribute='authentication_method') | unique | list == ['oidc']
+          - au7_oidc.identities | selectattr('id', 'equalto', oi_email) | list | length == 1
+          - oi_email_unverified not in (au7_all.identities | map(attribute='id') | list)
+          - (au7_oidc.identities | selectattr('id', 'equalto', oi_email) | first).type == 'OIDC client'
+          - (au7_oidc.identities | selectattr('id', 'equalto', oi_email) | first).name == 'Alice Test'
+          - (au7_oidc.identities | selectattr('id', 'equalto', oi_email) | first).groups == []
+          - (au7_oidc.identities | selectattr('id', 'equalto', oi_email) | first).effective_groups == []
+          - oi_email in (au7_all.identities | map(attribute='id') | list)
+          - "'tls' in (au7_all.identities | map(attribute='authentication_method') | list)"
+          - oi_email not in (au7_tls.identities | map(attribute='id') | list)
+
+    - name: "AID8: check mode predicts the groups of the OIDC identity"
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: oidc
+        name: "{{ oi_email }}"
+        groups: ["{{ oi_grp }}"]
+      check_mode: true
+      diff: true
+      register: aid8_check
+    - name: "AID8: read the identity"
+      smcavoy.lxd.lxd_auth_info:
+        gather: [identities]
+        authentication_method: oidc
+      register: aid8_check_server
+    - name: "AID8: set the groups of the OIDC identity"
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: oidc
+        name: "{{ oi_email }}"
+        groups: ["{{ oi_grp }}"]
+      register: aid8_result
+    - name: "AID8: run it again"
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: oidc
+        name: "{{ oi_email }}"
+        groups: ["{{ oi_grp }}"]
+      register: aid8_again
+    - name: "AID8: run it without groups"
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: oidc
+        name: "{{ oi_email }}"
+      register: aid8_plain
+    - name: "AID8: read the identity"
+      smcavoy.lxd.lxd_auth_info:
+        gather: [identities]
+        authentication_method: oidc
+      register: aid8_server
+    - name: "AID8: check mode changes nothing, the module sets the groups, and a second run makes no change"
+      ansible.builtin.assert:
+        that:
+          - aid8_check is changed
+          - aid8_check.diff.before != aid8_check.diff.after
+          - (aid8_check_server.identities | selectattr('id', 'equalto', oi_email) | first).groups == []
+          - aid8_result is changed
+          - aid8_result.identity.authentication_method == 'oidc'
+          - aid8_result.identity.type == 'OIDC client'
+          - aid8_result.identity.id == oi_email
+          - aid8_result.identity.groups == [oi_grp]
+          - aid8_again is not changed
+          - aid8_plain is not changed
+          - aid8_plain.identity.groups == [oi_grp]
+          - (aid8_server.identities | selectattr('id', 'equalto', oi_email) | first).groups == [oi_grp]
+
+    - name: "AG10: a permission on the OIDC identity by fields"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ oi_grp }}"
+        permissions:
+          - entity_type: identity
+            authentication_method: oidc
+            identifier: "{{ oi_email }}"
+            entitlement: can_view
+      register: ag10_result
+    - name: "AG10: the same permission again by fields, by URL, by URL with the at sign encoded, and in both forms"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ oi_grp }}"
+        permissions: "{{ item }}"
+      loop:
+        - [{entity_type: identity, authentication_method: oidc, identifier: "{{ oi_email }}", entitlement: can_view}]
+        - [{entity_type: identity, url: "{{ oi_identity_url }}", entitlement: can_view}]
+        - [{entity_type: identity, url: "{{ oi_identity_url | replace('@', '%40') }}", entitlement: can_view}]
+        - - {entity_type: identity, authentication_method: oidc, identifier: "{{ oi_email }}", entitlement: can_view}
+          - {entity_type: identity, url: "{{ oi_identity_url }}", entitlement: can_view}
+      loop_control:
+        index_var: ag10_index
+        label: "form {{ ag10_index }}"
+      register: ag10_again
+    - name: "AG10: read the permissions on identities"
+      smcavoy.lxd.lxd_auth_info:
+        gather: [groups]
+      register: ag10_server
+    - name: "AG10: a permission by fields on an OIDC identity that does not exist"
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ oi_grp }}"
+        permissions:
+          - entity_type: identity
+            authentication_method: oidc
+            identifier: "{{ oi_email_unverified }}"
+            entitlement: can_view
+        permissions_mode: merge
+      register: ag10_none
+      ignore_errors: true
+    - name: "AG10: LXD holds one permission with the URL of the identity, every form of it makes no change, and LXD refuses an identity that does not exist"
+      ansible.builtin.assert:
+        that:
+          - ag10_result is changed
+          - ag10_result.group.permissions == oi_permission
+          - ag10_again.results | length == 4
+          - ag10_again.results | selectattr('changed') | list | length == 0
+          - (ag10_server.groups | selectattr('name', 'equalto', oi_grp) | first).permissions == oi_permission
+          - ag10_none is failed
+          - "'Could not resolve permission URLs' in ag10_none.msg or 'Failed finding entity ID' in ag10_none.msg"
+
+    - name: "IPG2: map the group of the provider to an LXD group"
+      smcavoy.lxd.lxd_auth_identity_provider_group:
+        name: "{{ oi_idp_group }}"
+        groups: ["{{ oi_mapped }}"]
+      register: ipg2_result
+    - name: "IPG2: read the identity with its effective groups"
+      smcavoy.lxd.lxd_auth_info:
+        gather: [identities]
+        authentication_method: oidc
+        include_effective_groups: true
+      register: ipg2_info
+    - name: "IPG2: ask LXD as the user for the identity of the user"
+      ansible.builtin.uri:
+        url: "{{ lxd_url }}/1.0/auth/identities/current"
+        ca_path: "{{ lxd_server_cert }}"
+        http_agent: "{{ oi_agent }}"
+        headers:
+          Authorization: "Bearer {{ oi3_tokens.results[0].json.access_token }}"
+      register: ipg2_current
+      retries: 3
+      delay: 2
+      until: ipg2_current is not failed
+      no_log: true
+    - name: "IPG2: remove the mapping"
+      smcavoy.lxd.lxd_auth_identity_provider_group:
+        name: "{{ oi_idp_group }}"
+        state: absent
+      register: ipg2_removed
+    - name: "IPG2: read the identity again"
+      smcavoy.lxd.lxd_auth_info:
+        gather: [identities]
+        authentication_method: oidc
+        include_effective_groups: true
+      register: ipg2_after
+    - name: "IPG2: the mapping gives the user the LXD group as an effective group, next to the group of the identity, and the removal takes it away"
+      ansible.builtin.assert:
+        that:
+          - ipg2_result is changed
+          - (ipg2_info.identities | selectattr('id', 'equalto', oi_email) | first).groups == [oi_grp]
+          - (ipg2_info.identities | selectattr('id', 'equalto', oi_email) | first).effective_groups | sort == [oi_grp, oi_mapped] | sort
+          - ipg2_current.json.metadata.id == oi_email
+          - ipg2_current.json.metadata.authentication_method == 'oidc'
+          - ipg2_current.json.metadata.effective_groups | sort == [oi_grp, oi_mapped] | sort
+          - ipg2_removed is changed
+          - (ipg2_after.identities | selectattr('id', 'equalto', oi_email) | first).effective_groups == [oi_grp]
+
+    - name: "AID9: check mode predicts the delete of the OIDC identity"
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: oidc
+        name: "{{ oi_email }}"
+        state: absent
+      check_mode: true
+      register: aid9_check
+    - name: "AID9: read the identities"
+      smcavoy.lxd.lxd_auth_info:
+        gather: [identities]
+        authentication_method: oidc
+      register: aid9_check_server
+    - name: "AID9: delete the OIDC identity"
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: oidc
+        name: "{{ oi_email }}"
+        state: absent
+      register: aid9_result
+    - name: "AID9: delete it again"
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: oidc
+        name: "{{ oi_email }}"
+        state: absent
+      register: aid9_again
+    - name: "AID9: read the identities and the group"
+      smcavoy.lxd.lxd_auth_info:
+        gather: [identities, groups]
+        authentication_method: oidc
+      register: aid9_server
+    - name: "AID9: check mode deletes nothing, the delete removes the identity and its permission, and a second delete makes no change"
+      ansible.builtin.assert:
+        that:
+          - aid9_check is changed
+          - oi_email in (aid9_check_server.identities | map(attribute='id') | list)
+          - aid9_result is changed
+          - aid9_result.identity is none
+          - aid9_again is not changed
+          - oi_email not in (aid9_server.identities | map(attribute='id') | list)
+          - (aid9_server.groups | selectattr('name', 'equalto', oi_grp) | first).permissions | default([], true) == []
+  always:
+    - name: Remove the OIDC identity
+      smcavoy.lxd.lxd_auth_identity:
+        authentication_method: oidc
+        name: "{{ oi_email }}"
+        state: absent
+      failed_when: false
+    - name: Remove the mapping
+      smcavoy.lxd.lxd_auth_identity_provider_group:
+        name: "{{ oi_idp_group }}"
+        state: absent
+      failed_when: false
+    - name: Remove the groups
+      smcavoy.lxd.lxd_auth_group:
+        name: "{{ item }}"
+        state: absent
+      loop: ["{{ oi_grp }}", "{{ oi_mapped }}"]
+      failed_when: false
+    - name: Stop the provider
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ oi_provider }}", stop, "{{ oi_dir.path | default('/nonexistent') }}/state.json"]
+      changed_when: false
+      failed_when: false
+    - name: Remove the files of the provider
+      ansible.builtin.file:
+        path: "{{ oi_dir.path | default('/nonexistent') }}"
+        state: absent
+      failed_when: false
+    # Other targets run on the same server after this one. This step must not hide a failure.
+    - name: Give the OIDC keys of the server the values that they had before the test
+      smcavoy.lxd.lxd_server_config:
+        config:
+          oidc.issuer: "{{ oi_before.server.config['oidc.issuer'] | default(none) }}"
+          oidc.client.id: "{{ oi_before.server.config['oidc.client.id'] | default(none) }}"
+          oidc.groups.claim: "{{ oi_before.server.config['oidc.groups.claim'] | default(none) }}"
+    - name: Read the server
+      smcavoy.lxd.lxd_server_info:
+      register: oi_after
+    - name: The OIDC keys are as before the test
+      ansible.builtin.assert:
+        that:
+          - oi_keys | select('in', oi_after.server.config) | list == oi_keys | select('in', oi_before.server.config) | list
+          - oi_keys | select('in', oi_after.server.config) | map('extract', oi_after.server.config) | list
+            == oi_keys | select('in', oi_before.server.config) | map('extract', oi_before.server.config) | list

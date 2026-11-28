@@ -115,7 +115,8 @@ change.
   and `6/candidate` had 6.10.2 (revision 41487). Set it back to `6/stable` when that channel has 6.10.2 or newer;
   the guard fails the run when the change comes too early. `LXD_CI_LXD_CHANNEL` overrides the channel for one run.
 - The channel and the minimum are part of the sandbox image alias, so a change of either builds a new image.
-- The full suite (78 targets and scenarios on 2026-11-27, 79 since the target `lxd_instance_vm`) passed on LXD
+- The full suite (78 targets and scenarios on 2026-11-27, 79 since the target `lxd_instance_vm`, 80 since the
+  target `lxd_auth_oidc`) passed on LXD
   6.10.2 with no change to a module or a test. No difference in behaviour from 6.10.1 is known. The facts in the
   next section were found on 6.10.1.
 
@@ -214,6 +215,17 @@ Found on 2026-11-28, on LXD 6.10.2.
   store is a `certificate` entity; the wrong type answers "Failed finding entity ID". A volume on a member-local
   pool of a cluster needs `target` in the URL, and LXD returns the query as `project=...&target=...`. A placement
   group needs a cluster.
+- OIDC. LXD makes an OIDC identity at the first request with `Authorization: Bearer <access token>`. It sends the
+  token to the `userinfo` endpoint of the issuer and does not read it, so an opaque token works. The claims `sub`,
+  `email` and `email_verified: true` are required (the snap of `6/candidate` refuses a login without
+  `email_verified`; the source tag 6.10.2 has no such check). The `id` of the identity is the email. The request
+  needs a User-Agent in the form of the LXD client with `(cookiejar)`, else 403 "OIDC authentication requires
+  persistent cookie support". An unknown token answers 401. An `http://` issuer on a plain address works; LXD reads
+  its discovery document in the request that sets `oidc.issuer` with `oidc.client.id`, and answers 500 "Discovery has
+  failed" and keeps the old config when it cannot. A mapping of an identity provider group made after the login
+  takes effect at once in `effective_groups`. When an identity is deleted, LXD removes the permissions on it. The
+  target `lxd_auth_oidc` starts its own small provider (`files/oidc_provider.py`) on the controller, so the test
+  server must be able to open a connection to the controller.
 - Names: an image alias accepts `/`, `:`, `@`, `+`, `=` and a space. A profile accepts all but `/`. A project, a
   storage pool and a custom volume accept `:`, `@`, `+` and `=`. A bridge network and an instance accept none.
 - With an option and its alias in one task, ansible-core 2.19 uses the value of the alias and warns "Both option

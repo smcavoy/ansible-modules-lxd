@@ -85,10 +85,11 @@ The mapping needs no identity provider. Only a login through it needs one.
 | ID | Goal | Pass when |
 |---|---|---|
 | IPG1 | Groups in another order make no change. | `changed` is false. |
+| IPG2 | A mapping for a group that the provider sent at the login of an OIDC identity. Target `lxd_auth_oidc`. | The LXD group of the mapping is in `effective_groups` of the identity, also when the user reads its own identity. After the removal of the mapping it is not. |
 
 ## 12. Hardware exceptions
 
-A login that uses the mapping needs an OIDC provider. Section 13 of the testing framework lists it.
+None. A login that uses the mapping needs an OIDC provider. The target `lxd_auth_oidc` starts a test provider. See section 13 of the testing framework.
 
 ## 13. Open questions
 

@@ -204,10 +204,16 @@ Fixture: `lxd/standalone`. Standard cases C1 to C5 and C9 to C12. Skip C6 to C8,
 | AF6 | A group that cannot view the project of the entity. | The LXD error with the hint. No group. |
 | AF7 to AF10 | Not valid permissions, one in check mode for a group that does not exist. | The message of the module. |
 | AF11 | `url` with an entity type without permissions. | The LXD error. |
+| AG10 | A permission on an OIDC identity that a login made, by fields (`authentication_method: oidc`, `identifier`: the email address). Target `lxd_auth_oidc`. | LXD holds the URL of the identity. The same permission by fields, by `url`, by `url` with `%40`, and in both forms makes no change. An identity that does not exist gives the LXD error. |
+| BP1 | A permission on a storage bucket of a project that is not `default`, by fields (`pool`, `name`, `project`). Target `lxd_storage_bucket`, fixture `lxd/ceph`. | LXD holds the URL of the bucket, and the same URL is in the permissions that LXD offers. |
+| BP2 | The same permissions again: by fields in both modes, by `url`, and both forms in one list. | `changed` is false. |
+| BP3 | A bucket that does not exist. | The LXD error. |
+| BP4 | The bucket is deleted. | LXD removed the permission. The group task without it makes no change. |
 
-The target cannot hold `network` in a project of its own (needs OVN), `placement_group` (needs a cluster), `storage_bucket`
-(needs Ceph), `cluster_link` and `replicator` (need a second server), an OIDC `identity` (needs a login), and a `storage_volume`
-with `target` (needs a cluster). The unit tests cover all 20 types.
+The target `lxd_auth_group` cannot hold `network` in a project of its own (needs OVN), `placement_group` (needs a cluster),
+`cluster_link` and `replicator` (need a second server), and a `storage_volume` with `target` (needs a cluster). A `storage_bucket`
+needs Ceph, so its cases (BP1 to BP4) are in the target `lxd_storage_bucket`. An OIDC `identity` needs a login, so its case (AG10)
+is in the target `lxd_auth_oidc`. The unit tests cover all 20 types.
 
 ## 12. Hardware exceptions
 
