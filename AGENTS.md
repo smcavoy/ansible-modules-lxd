@@ -81,8 +81,9 @@ change.
   and `6/candidate` had 6.10.2 (revision 41487). Set it back to `6/stable` when that channel has 6.10.2 or newer;
   the guard fails the run when the change comes too early. `LXD_CI_LXD_CHANNEL` overrides the channel for one run.
 - The channel and the minimum are part of the sandbox image alias, so a change of either builds a new image.
-- The full suite (78 targets and scenarios) passes on LXD 6.10.2 with no change to a module or a test. No
-  difference in behaviour from 6.10.1 is known. The facts below were found on 6.10.1.
+- The full suite (78 targets and scenarios on 2026-11-27, 79 since the target `lxd_instance_vm`) passed on LXD
+  6.10.2 with no change to a module or a test. No difference in behaviour from 6.10.1 is known. The facts in the
+  next section were found on 6.10.1.
 
 ## LXD 6.10.1 behaviour that the code depends on
 
@@ -115,8 +116,53 @@ change.
 - A restart of a frozen instance without `force` fails ("Instance is not running"); unfreeze it first.
 - A failed `HEAD` has no body; the same path as a `GET` gives the error text.
 - The listen address `0.0.0.0` or `::` of a network forward means "allocate an address"; a bridge refuses that.
+  A load balancer on an OVN network is the same: each create with `0.0.0.0` makes one more load balancer at a new
+  address, and none exists at `0.0.0.0` (seen on 6.10.2). Both modules refuse the unspecified address.
 - A `GET` of one instance with `all-projects=true` answers 400; the list with `all-projects=true` and a filter works.
   The filter ignores the case of the value.
 - LXD does not delete a cluster group that has members or that is in use (`used_by`: a project with
   `restricted.cluster.groups`, an instance placed with `target=@group`).
 - LXD returns the proxy URL of `core.proxy_http` and `core.proxy_https` with its password.
+
+## LXD 6.10.2 behaviour that the code depends on
+
+Found on 2026-11-28, on LXD 6.10.2.
+
+- LXD replaces `source` of a storage pool made on a block device: zfs with `zfs.pool_name`, lvm with `lvm.vg_name`
+  (both default to the pool name), btrfs with the bare UUID of the file system. The value of the request stays in
+  `volatile.initial_source`. A `PUT` that changes `source` of a created pool fails in the operation: "Pool source
+  cannot be changed when not in pending state".
+- An lvm pool create on a loop device can fail now and then with "Device or resource busy" at the thin pool step.
+  The `lxd_storage_pool` target tests btrfs and zfs on loop devices, not lvm.
+- A running instance refuses some changes. `LIVE_REFUSALS` in `plugins/module_utils/_restart.py` lists the errors
+  that a stop, write and start cures, each with its place in the LXD source. Containers refuse no config key; they
+  refuse devices that cannot hot-plug (an ipvlan NIC). VMs refuse keys outside the live-update list, CPU pinning
+  changes, and memory growth over the start value. "Cannot allocate more CPUs than available" is not in the list:
+  the start fails too.
+- LXD adds devices in the order of their names and stops at the first failure. LXD deletes an ephemeral instance
+  at its stop. After a failed device add, a `volatile.<device>.name` key can stay.
+- An ipvlan NIC whose parent is the managed bridge of `eth0` fails at the start with a DNS name conflict; use a
+  second bridge. The clean stop of a VM seconds after its start can time out; wait for the agent or use `force`.
+  `security.secureboot` is not a valid VM key; `boot.mode` replaces it.
+- A `PUT` or `PATCH` of a trust store entry with another `type` answers 403 "The certificate type cannot be
+  changed".
+- A pending TLS identity has the type `Client certificate (pending)`, and a `GET` of it holds no secret. The answer
+  to the create holds the token.
+- Cluster links work between two servers that are not clustered. A pending public link also has
+  `volatile.pending_address`.
+- A second upload of the same image files fails in the operation with "Image with same fingerprint already
+  exists", also when LXD holds the image only as a cached image. A registry pull or a copy from a project of an
+  image that exists answers success. The fingerprint of a split image is the SHA-256 of the metadata file followed
+  by the rootfs file.
+- LXD writes `features.images` into every new project. In a project with its own images, `public: true` answers
+  400 "Images can only be marked public in the default project". Through a project with `features.images=false`
+  the request makes the image of the default project public.
+- A server that joins a cluster presents the cluster certificate at once, so a wait that reconnects with the old
+  pinned certificate fails until its timeout. A member that was removed from a cluster no longer listens on its
+  HTTPS port.
+- Permissions of an auth group: a `url` that does not match `entity_type` answers 400 "Entity type does not
+  correspond to entity reference". An entity that does not exist answers 400 "Could not resolve permission URLs",
+  but only when the group can view the project; else the error names the project. LXD accepts a name with a
+  reserved character only percent-encoded, returns `/` as `%2F`, and returns `:`, `@`, `+` and `=` not encoded.
+- With ansible-core 2.19, the items of a registered result of a task with `loop` have no `warnings`. Assert on
+  the warnings of a task without a loop.
