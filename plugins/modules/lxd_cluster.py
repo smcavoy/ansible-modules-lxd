@@ -139,10 +139,11 @@ import http.client
 import json
 import socket
 import ssl
+import time
 import typing as t
 from urllib.parse import urlsplit
 
-from ansible_collections.smcavoy.lxd.plugins.module_utils._client import LXDClientError, api_path
+from ansible_collections.smcavoy.lxd.plugins.module_utils._client import SAFE_ATTEMPTS, LXDClientError, api_path
 from ansible_collections.smcavoy.lxd.plugins.module_utils._config import to_lxd_value
 from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModule
 
@@ -271,16 +272,28 @@ class ClusterModule:
             "cluster_token": params["cluster_token"],
             "member_config": join_member_config(params["join_config"]),
         }
+        unknown: LXDClientError | None = None
         try:
             self.mod.client.write("PUT", "/1.0/cluster", body=body)
         except LXDClientError as exc:
-            # A failed operation or an HTTP error is a real failure. Only a broken connection needs the check below.
-            if exc.status is not None or exc.operation is not None:
+            # A failed operation or an HTTP error is a real failure. A broken connection is not: the server restarts its
+            # API and changes its certificate when it joins. The request, or the wait for its operation, can then break
+            # although the join worked. The client marks such an error with outcome_unknown.
+            if not exc.outcome_unknown and (exc.status is not None or exc.operation is not None):
                 raise
-            # The server changes its certificate when it joins. The wait for the operation can then break.
+            unknown = exc
             self.mod.warn(f"The connection broke during the join: {exc.message}. The module checks the result.")
         self.mod.client.close()
-        cluster = self.read_with_cluster_cert(pem)
+        try:
+            cluster = self.read_with_cluster_cert(pem)
+        except LXDClientError as exc:
+            if unknown is None:
+                raise
+            self.mod.fail(f"{unknown.message} The module could not check the result: {exc.message}")
+        if unknown is not None and not (cluster.get("enabled") and cluster.get("server_name") == params["server_name"]):
+            # The join did not work, so the task fails with the error of the join itself.
+            state = f"a cluster member with the name {cluster.get('server_name')}" if cluster.get("enabled") else "not a cluster member"
+            self.mod.fail(f"{unknown.message} The module read the cluster state after this error: the server is {state}.")
         if not cluster.get("enabled"):
             self.mod.fail("the server did not join the cluster")
         self.mod.exit(True, before=before, after=after, cluster=cluster, certificate=pem)
@@ -289,10 +302,31 @@ class ClusterModule:
         """Read C(GET /1.0/cluster) on a new connection that trusts only the cluster certificate.
 
         The cluster certificate names the first member, not this server. So this connection checks the certificate, but not the host name.
+        The server can still restart its API after a join. So a connection error gets the same retries as a read of the client.
         """
         if self.mod.client.unix_socket:
             # The unix socket has no certificate, so the normal client still works.
             return self.read()
+        for attempt in range(SAFE_ATTEMPTS):
+            conn = self.cluster_connection(pem)
+            try:
+                conn.request("GET", "/1.0/cluster", headers=dict(self.mod.client.headers))
+                response = conn.getresponse()
+                reply = json.loads(response.read() or b"{}")
+            except (OSError, ValueError, http.client.HTTPException) as exc:
+                if attempt + 1 < SAFE_ATTEMPTS and not isinstance(exc, ssl.SSLCertVerificationError):
+                    time.sleep(attempt + 1)
+                    continue
+                raise LXDClientError(f"cannot read the cluster state after the join: {exc}") from exc
+            finally:
+                conn.close()
+            if response.status >= 400:
+                raise LXDClientError(f"cannot read the cluster state after the join: {reply.get('error') or response.status}", response.status)
+            return reply.get("metadata") or {}
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def cluster_connection(self, pem: str) -> http.client.HTTPSConnection:
+        """Return a new connection to the server that trusts only the certificate O(pem). It is not open yet."""
         url = urlsplit(self.mod.client.base)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
@@ -301,18 +335,7 @@ class ClusterModule:
         params = self.mod.params
         if params["client_cert"]:
             context.load_cert_chain(params["client_cert"], params["client_key"])
-        conn = http.client.HTTPSConnection(url.hostname or "", url.port or 8443, timeout=min(self.mod.client.timeout, 60), context=context)
-        try:
-            conn.request("GET", "/1.0/cluster", headers=dict(self.mod.client.headers))
-            response = conn.getresponse()
-            reply = json.loads(response.read() or b"{}")
-            if response.status >= 400:
-                self.mod.fail(f"cannot read the cluster state after the join: {reply.get('error') or response.status}")
-        except (OSError, ValueError, http.client.HTTPException) as exc:
-            self.mod.fail(f"cannot read the cluster state after the join: {exc}")
-        finally:
-            conn.close()
-        return reply.get("metadata") or {}
+        return http.client.HTTPSConnection(url.hostname or "", url.port or 8443, timeout=min(self.mod.client.timeout, 60), context=context)
 
     def absent(self) -> None:
         """Remove a member from the cluster."""
