@@ -167,11 +167,11 @@ class Hub:
         self.calls.append((method, path))
         if "Authorization" in headers:
             self.hosts_with_token.add(parsed.hostname or "")
-        for fail_method, pattern, answer in self.fail:
+        for fail_method, pattern, failure in self.fail:
             if fail_method == method and re.search(pattern, path):
-                if isinstance(answer, Exception):
-                    raise answer
-                return answer
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
         if parsed.hostname == "galaxy.example.org":
             return ci.Response(self.galaxy_status, {}, b"{}")
         data = json.loads(body) if body else None
@@ -509,7 +509,7 @@ def test_tree_of_the_pull_request_is_the_labelled_commit(world: World) -> None:
     baseline(world)
     pr = world.origin.pull(5)
     world.hub.add_pull(5, pr)
-    seen = {}
+    seen: dict[str, t.Any] = {}
     real = ci.execute
 
     def spy(cfg: t.Any, tree: Path, log_path: Path) -> tuple[int, bool]:
