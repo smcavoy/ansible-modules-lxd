@@ -57,7 +57,7 @@ trap 'rm -rf "$TOOLS"; [ -n "${TMP:-}" ] && rm -rf "$TMP"' EXIT
 if [ "${SKIP_TOOL_LINT:-}" != "1" ]; then
   python3 -m venv "$TOOLS/lint" && "$TOOLS/lint/bin/pip" install -q -r ci/requirements-fast.txt
   step "$TOOLS/lint/bin/ruff" check ci tests/lxd/lxdtest
-  step env MYPYPATH=ci "$TOOLS/lint/bin/mypy" --config-file .mypy.ini ci/lxd_remote.py ci/bootstrap.py ci/check_interface.py
+  step env MYPYPATH=ci "$TOOLS/lint/bin/mypy" --config-file .mypy.ini ci/lxd_remote.py ci/bootstrap.py ci/check_interface.py ci/pull-runner/poller.py
   step "$TOOLS/lint/bin/mypy" --config-file .mypy.ini --platform linux --scripts-are-modules tests/lxd/lxdtest
   # Every changelog fragment must be valid. Each fix gets a fragment in changelogs/fragments.
   step "$TOOLS/lint/bin/antsibull-changelog" lint
