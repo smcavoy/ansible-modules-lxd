@@ -389,6 +389,29 @@ def test_a_group_that_cannot_view_the_project_gets_a_hint(lxd, run):
     assert result["changed"] is True
 
 
+BUCKET_HINT = "A storage bucket has no cluster member. Remove target from the url of the bucket."
+
+
+@pytest.mark.parametrize("entitlement", ["can_view", "can_edit"])
+def test_a_bucket_url_with_a_target_gets_the_hint_about_the_target(lxd, run, entitlement):
+    # LXD 6.10.2 (read from a live server) finds no bucket for a URL with target. With can_view it says so. With another
+    # entitlement it says that the group cannot view the entity, although the group can view the project.
+    url = "/1.0/storage-pools/fast/buckets/logs?project=web&target=m1"
+    result = run(lxd_auth_group, {"name": "ops", "permissions": [WEB_VIEW, perm("storage_bucket", entitlement, url=url)]})
+    assert result.get("failed") is True, result
+    assert result["msg"].endswith(". " + BUCKET_HINT), result["msg"]
+    assert "/1.0/storage-pools/fast/buckets/logs" in result["msg"]
+    assert "view the project" not in result["msg"]
+    assert lxd.get("/1.0/auth/groups/ops") is None
+
+
+def test_a_bucket_url_without_a_target_gets_no_hint_about_the_target(lxd, run):
+    result = run(lxd_auth_group, {"name": "ops", "permissions": [perm("storage_bucket", pool="fast", name="logs", project="web")]})
+    assert result.get("failed") is True, result
+    assert result["msg"].endswith(VIEW_HINT), result["msg"]
+    assert "cluster member" not in result["msg"]
+
+
 def test_another_lxd_error_gets_no_hint(lxd, run):
     result = run(lxd_auth_group, {"name": "ops", "permissions": [DEFAULT_VIEW, perm("image_alias", url="/1.0/images/aliases/a b")]})
     assert result.get("failed") is not True, result

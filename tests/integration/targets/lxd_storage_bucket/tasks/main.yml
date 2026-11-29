@@ -410,6 +410,8 @@
           - bp5_bucket.json.metadata.location == ''
           - bp5_url is failed
           - "'Could not resolve permission URLs' in bp5_url.msg"
+          - "'A storage bucket has no cluster member. Remove target from the url of the bucket.' in bp5_url.msg"
+          - "'view the project' not in bp5_url.msg"
           - bp5_fields is failed
           - "'entity type storage_bucket does not take target. It takes: pool, name, project.' in bp5_fields.msg"
           - bp5_server.json.metadata.permissions | sort(attribute='url') == bp1_server.json.metadata.permissions | sort(attribute='url')
