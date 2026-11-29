@@ -1,8 +1,0 @@
----
-breaking_changes:
-  - >-
-    lxd_trust_certificate - a fix that changes a run in check mode. Before: another ``type`` on an entry that exists
-    predicted a change in check mode with no warning, and a normal run then failed, because LXD refuses the change
-    (``The certificate type cannot be changed``). Now: the module uses ``type`` only when it adds the entry. On an
-    existing entry it warns, keeps the type, and still applies the other options of the task. Change the task: give
-    the type that the entry has, or remove the entry and add it again with the new type.

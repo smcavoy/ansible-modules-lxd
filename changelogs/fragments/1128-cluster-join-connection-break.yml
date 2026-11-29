@@ -1,8 +1,0 @@
----
-bugfixes:
-  - >-
-    lxd_cluster - ``state: joined`` no longer fails a join that worked when the connection breaks in the wait for the
-    join operation. A server that joins a cluster drops connections and changes its certificate. After such a break
-    the module reads the cluster state again: it reports the change when the server is a member with the name of the
-    task, and fails with the error of the join when it is not. The read of the cluster state after a join now gets
-    the same retries as the other reads.

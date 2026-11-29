@@ -1,6 +1,0 @@
----
-bugfixes:
-  - >-
-    lxd_cluster_link - a run that confirms a pending ``public`` link with ``fingerprint`` now returns ``pending``, as the
-    documentation says for each run with ``state=present``. In check mode, a run that confirms the link predicts
-    ``pending=false``.

@@ -1,7 +1,0 @@
----
-breaking_changes:
-  - >-
-    lxd_network_load_balancer - a fix that can fail a task. Before: ``listen_address`` ``0.0.0.0`` or ``::`` passed.
-    LXD reads that address as a request to allocate a listen address, so the load balancer got another address than
-    the task named, and the next run did not find it and made one more. Now: the module fails before any request, as
-    lxd_network_forward does. Change the task: give the listen address itself.
