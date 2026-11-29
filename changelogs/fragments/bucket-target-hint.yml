@@ -1,0 +1,8 @@
+---
+bugfixes:
+  - >-
+    lxd_auth_group - a permission ``url`` of a storage bucket with ``target`` got the wrong hint. LXD finds no bucket
+    for such a URL, and for an entitlement other than ``can_view`` it answers that the group cannot view the entity.
+    The module then said that the group needs the view of the project, which was not the cause. The failure message
+    now says that a storage bucket has no cluster member and that ``target`` must go from the ``url``. It says the same
+    when LXD answers ``Failed finding entity ID`` for such a URL.

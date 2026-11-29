@@ -304,6 +304,10 @@ FINGERPRINT_RE = re.compile(r"[0-9a-fA-F]{64}")
 # is for one permission, the second for more than one.
 VIEW_ERRORS = ("the entity cannot be viewed by the group", "Members of the group cannot view")
 
+# LXD writes no cluster member for a storage bucket, so it finds no bucket for a URL with C(target). It then answers that it
+# finds no entity, or (for an entitlement other than C(can_view)) that the group cannot view the entity.
+BUCKET_TARGET_HINT = "A storage bucket has no cluster member. Remove target from the url of the bucket."
+
 
 def required_fields(form: EntityForm) -> list[str]:
     """Return the fields that a permission of this entity type needs, in the order of the URL."""
@@ -358,6 +362,16 @@ def resolve_permissions(items: t.Iterable[t.Mapping[str, t.Any]] | None) -> list
     ]
 
 
+def bucket_paths_with_target(permissions: t.Iterable[t.Mapping[str, t.Any]] | None) -> list[str]:
+    """Return the URL path of each storage bucket permission whose URL has C(target)."""
+    paths = []
+    for item in permissions or []:
+        parts = urlsplit(str(item.get("url") or ""))
+        if item.get("entity_type") == "storage_bucket" and any(key == "target" for key, _value in parse_qsl(parts.query, keep_blank_values=True)):
+            paths.append(parts.path)
+    return paths
+
+
 def normalize_url(url: str) -> str:
     """Return an entity URL in one form: each path segment percent-encoded, no C(project=default), the query in a fixed order.
 
@@ -394,12 +408,17 @@ class AuthGroupModule:
             mod.fail(str(exc))
 
     def write(self, method: str, path: str, **kwargs: t.Any) -> None:
-        """Send a write. Add a hint to the LXD error that tells that the group cannot view an entity."""
+        """Send a write. Add a hint to the LXD error for a bucket URL with a target, and for an entity that the group cannot view."""
         try:
             self.mod.write(method, path, **kwargs)
         except LXDClientError as exc:
             message = exc.message or ""
-            if not any(text in message for text in VIEW_ERRORS):
+            view_error = any(text in message for text in VIEW_ERRORS)
+            buckets = bucket_paths_with_target((kwargs.get("body") or {}).get("permissions"))
+            # The error names the bucket: the target is the cause, and the view of the project is not.
+            if any(bucket in message for bucket in buckets) and (view_error or "Failed finding entity ID" in message):
+                self.mod.fail(f"{message}. {BUCKET_TARGET_HINT}")
+            if not view_error:
                 raise
             # LXD names the project or the entity. For an entity of a project, the view of the project is what the group lacks.
             if '"/1.0/projects/' in message or "project=" in message:

@@ -569,6 +569,17 @@ class FakeLXD:
         """Refuse a permission URL with a raw colon or a raw space in its path, as LXD 6.10.2 does (read from a live server)."""
         for item in (body or {}).get("permissions") or []:
             path = urlsplit(item["url"]).path
+            if item["entity_type"] == "storage_bucket" and "target" in parse_qs(urlsplit(item["url"]).query):
+                # LXD writes no member for a bucket, so it finds no bucket for a URL with target (read from a live server).
+                # For an entitlement other than can_view it says that the group cannot view the entity, and names the URL without target.
+                if item["entitlement"] == "can_view":
+                    return self.error(400, f'Could not resolve permission URLs: Failed finding entity ID for URL "{item["url"]}"')
+                project = (parse_qs(urlsplit(item["url"]).query).get("project") or ["default"])[0]
+                return self.error(
+                    400,
+                    f'Entitlement "{item["entitlement"]}" on entity type "storage_bucket" references "{path}?project={project}", '
+                    "but the entity cannot be viewed by the group",
+                )
             if ":" in path:
                 return self.error(
                     500, f"Failed checking contextual permission: Invalid tuple '{item['entity_type']}:{path}'. Reason: invalid 'object' field format"
