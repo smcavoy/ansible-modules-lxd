@@ -1,0 +1,11 @@
+---
+bugfixes:
+  - >-
+    lxd_cluster - with ``state=joined`` and ``server_cert`` or ``server_fingerprint``, a join whose connection broke
+    in the wait for the join operation took the whole ``timeout`` of the task. The joined server presents the
+    certificate of the cluster at once, and each new connection of the wait failed the certificate check. From the
+    join request on, the module now trusts two certificates on its connections to the server, both by fingerprint -
+    the one that the server presented before, which passed the checks of the task, and the one of the cluster, whose
+    fingerprint is in the token. It trusts no other certificate, and the task still fails when the server presents
+    another one. The module still reads the result of the join on a connection that trusts only the cluster
+    certificate.

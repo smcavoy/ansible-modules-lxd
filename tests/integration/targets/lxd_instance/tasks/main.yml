@@ -423,6 +423,39 @@
           - "'a-ipv' not in in17_server.json.metadata.devices"
           - "'b-disk' not in in17_server.json.metadata.devices"
 
+    # An ipvlan NIC on the bridge of eth0: LXD refuses it on the running container, accepts it on the stopped one,
+    # and then refuses the start (the DNS name of the instance would be twice on one network).
+    - name: "IN19: a change that LXD accepts after the stop, and that stops the start, with allow_restart"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ inst }}"
+        config:
+          user.in19: "new"
+        devices:
+          clash:
+            type: nic
+            nictype: ipvlan
+            parent: lxdbr0
+        allow_restart: true
+      register: in19_result
+      ignore_errors: true
+    - name: "IN19: read the server"
+      ansible.builtin.uri:
+        url: "{{ inst_url }}"
+      register: in19_server
+      retries: 3
+      delay: 2
+      until: in19_server is not failed
+    - name: "IN19: the error of the start, the old configuration is back, and the container runs"
+      ansible.builtin.assert:
+        that:
+          - in19_result is failed
+          - "'Failed start validation' in in19_result.msg"
+          - "'took the change back and started the instance again: the instance runs with its old configuration' in in19_result.msg"
+          - in19_server.json.metadata.status == 'Running'
+          - "'clash' not in in19_server.json.metadata.devices"
+          - "'ipv' in in19_server.json.metadata.devices"
+          - "'user.in19' not in in19_server.json.metadata.config"
+
     - name: "C10: check mode predicts a delete"
       smcavoy.lxd.lxd_instance:
         name: "{{ inst }}"

@@ -401,6 +401,82 @@ def test_pinned_connection_refuses_another_certificate(monkeypatch):
         pinned_connect(monkeypatch, b"wrong")
 
 
+def test_pinned_connection_accepts_a_certificate_that_the_task_also_trusts(monkeypatch):
+    conn = _client.PinnedHTTPSConnection("10.0.0.1", 8443, fingerprint=sha256_hex(b"old"), also=(sha256_hex(b"cluster"),))
+    monkeypatch.setattr(_client.http.client.HTTPSConnection, "connect", lambda self: setattr(self, "sock", FakeTLSSocket(b"cluster")))
+    conn.connect()
+    assert conn.sock is not None
+
+
+def test_pinned_connection_refuses_a_third_certificate(monkeypatch):
+    conn = _client.PinnedHTTPSConnection("10.0.0.1", 8443, fingerprint=sha256_hex(b"old"), also=(sha256_hex(b"cluster"),))
+    monkeypatch.setattr(_client.http.client.HTTPSConnection, "connect", lambda self: setattr(self, "sock", FakeTLSSocket(b"other")))
+    with pytest.raises(_client.ssl.SSLCertVerificationError, match="the task trusts only") as exc:
+        conn.connect()
+    assert sha256_hex(b"other") in str(exc.value)
+    assert conn.sock is None
+
+
+def sha256_hex(data: bytes) -> str:
+    return _client.hashlib.sha256(data).hexdigest()
+
+
+class OpenConnection:
+    """An open connection whose server presented the certificate O(der), and passed the checks of the task."""
+
+    def __init__(self, der):
+        self.sock: t.Any = FakeTLSSocket(der)
+
+    def close(self):
+        self.sock = None
+
+
+@pytest.mark.parametrize(
+    "trust", [{"server_cert": "/nonexistent/server.crt"}, {"server_fingerprint": sha256_hex(b"old")}, {}], ids=["server_cert", "fingerprint", "ca"]
+)
+def test_also_trust_pins_the_certificate_of_the_open_connection_and_the_new_one(monkeypatch, trust):
+    monkeypatch.setattr(_client, "getproxies", lambda: {})
+    client = LXDClient(url="https://10.0.0.1:8443", **trust)
+    open_conn = OpenConnection(b"old")
+    vars(client)["_conn"] = open_conn
+    client.also_trust(sha256_hex(b"cluster").upper())
+    # The open connection stays. A new one trusts exactly the two certificates, by fingerprint.
+    assert vars(client)["_conn"] is open_conn
+    conn = client._new_connection()
+    assert isinstance(conn, _client.PinnedHTTPSConnection)
+    assert conn.fingerprint == sha256_hex(b"old")
+    assert conn.also == (sha256_hex(b"cluster"),)
+
+
+def test_also_trust_changes_nothing_without_certificate_checks(monkeypatch):
+    monkeypatch.setattr(_client, "getproxies", lambda: {})
+    client = LXDClient(url="https://10.0.0.1:8443", validate_certs=False)
+    vars(client)["_conn"] = OpenConnection(b"old")
+    client.also_trust(sha256_hex(b"cluster"))
+    assert not isinstance(client._new_connection(), _client.PinnedHTTPSConnection)
+
+
+def test_also_trust_changes_nothing_on_a_unix_socket():
+    client = LXDClient(url="unix:/run/lxd.socket")
+    client.also_trust(sha256_hex(b"cluster"))
+    assert vars(client)["_fingerprint"] is None
+
+
+def test_also_trust_refuses_a_value_that_is_no_fingerprint():
+    client = LXDClient(url="https://10.0.0.1:8443", server_cert="/nonexistent/server.crt")
+    with pytest.raises(LXDClientError, match="64 hex characters"):
+        client.also_trust("not-a-fingerprint")
+
+
+def test_also_trust_without_an_open_connection_reads_first_and_never_trusts_more():
+    # The fake connection has no TLS socket, as a server that closed the connection. Then only the new certificate is trusted.
+    client = FakeClient([ROOT], server_fingerprint=FINGERPRINT)
+    client.also_trust(sha256_hex(b"cluster"))
+    assert [sent[:2] for sent in client.server_fake.sent] == [("GET", "/")]
+    assert vars(client)["_fingerprint"] == sha256_hex(b"cluster")
+    assert vars(client)["_also_trusted"] == ()
+
+
 def test_a_wrong_fingerprint_is_not_retried(monkeypatch):
     calls = []
 

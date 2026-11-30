@@ -65,16 +65,29 @@ def live_refusal(message: str) -> str | None:
     return None
 
 
+def restart_hint(what: str, message: str) -> str:
+    """Return the failure message for a change that needs a restart, in a task that does not allow one.
+
+    O(what) is the result of L(live_refusal), and O(message) is the error of LXD.
+    """
+    return f"LXD cannot apply {what} while the instance runs. Set allow_restart. LXD said: {message}"
+
+
 def ephemeral_refusal(name: str) -> str:
     """Return the message for a restart that an ephemeral instance cannot have: LXD deletes it when it stops."""
     return f"Instance {name} is ephemeral: LXD deletes it when it stops, so the module does not restart it for this change."
 
 
-def write_stopped(name: str, write: Callable[[], t.Any], start: Callable[[], t.Any]) -> None:
+def write_stopped(name: str, write: Callable[[], t.Any], undo: Callable[[], t.Any], start: Callable[[], t.Any]) -> None:
     """Write a change to an instance that the caller stopped for it, then start the instance.
 
-    When the write fails, start the instance again and raise the error of the write. Its message then says
-    whether the instance runs again. When only the start fails, its message says that the change is in place.
+    O(undo) writes the old configuration back. Each failure raises an error whose message says which configuration
+    the instance has and whether it runs:
+
+    - The write fails: start the instance again and raise the error of the write.
+    - The write works and the start fails: take the change back with O(undo), start the instance again, and raise
+      the error of the start. The change is not made, so the task must fail.
+    - The result of the start is not known (the connection broke): take nothing back, because the instance can run.
     """
     try:
         write()
@@ -94,6 +107,29 @@ def write_stopped(name: str, write: Callable[[], t.Any], start: Callable[[], t.A
     try:
         start()
     except LXDClientError as exc:
-        exc.message = f"{exc.message}. The module stopped instance {name} and wrote the change, but the start failed: the instance does not run."
+        exc.message = f"{exc.message}. The module stopped instance {name} and wrote the change, but the start failed. {_take_back(undo, start, exc)}"
         exc.args = (exc.message,)
         raise
+
+
+def _take_back(undo: Callable[[], t.Any], start: Callable[[], t.Any], failed_start: LXDClientError) -> str:
+    """Take the change back after a failed start and start the instance. Return the sentences that say how that went."""
+    if failed_start.outcome_unknown:
+        return "The module does not know whether the instance started, so it did not take the change back: the instance has the new configuration."
+    try:
+        undo()
+    except LXDClientError as exc:
+        if exc.outcome_unknown:
+            state = "the instance does not run, and the module does not know whether it has the old or the new configuration"
+        else:
+            state = "the instance does not run and has the new configuration"
+        return f"The module could not take the change back: {state}. The rollback failed: {exc.message}"
+    try:
+        start()
+    except LXDClientError as exc:
+        runs = "the module does not know whether the instance runs" if exc.outcome_unknown else "the instance does not run"
+        return (
+            f"The module took the change back, but the instance did not start again: {runs}, and it has its old configuration. "
+            f"The second start failed: {exc.message}"
+        )
+    return "The module took the change back and started the instance again: the instance runs with its old configuration."

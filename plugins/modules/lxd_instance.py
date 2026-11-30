@@ -147,6 +147,9 @@ options:
       - The module stops the instance, writes the change, and starts the instance. If LXD refuses the change on the stopped
         instance too, the module starts the instance again and fails with the error of LXD. The message says whether the
         instance runs.
+      - If LXD accepts the change and the instance then does not start, the module writes the old configuration back, starts
+        the instance again, and fails with the error of the start. The message says which configuration the instance has and
+        whether it runs.
       - The module does not restart an ephemeral instance, because LXD deletes it when it stops. The task fails.
     type: bool
     default: false
@@ -278,7 +281,7 @@ from ansible_collections.smcavoy.lxd.plugins.module_utils._resource import (
     plan_common,
     warn_create_only,
 )
-from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import ephemeral_refusal, live_refusal, write_stopped
+from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import ephemeral_refusal, live_refusal, restart_hint, write_stopped
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
@@ -454,11 +457,11 @@ class InstanceModule:
             if key is None:
                 raise
             if not params["allow_restart"]:
-                self.mod.fail(f"LXD cannot apply {key} while the instance runs. Set allow_restart. LXD said: {exc.message}")
+                self.mod.fail(restart_hint(key, exc.message))
             if current.get("ephemeral"):
                 self.mod.fail(f"LXD cannot apply {key} while the instance runs. {ephemeral_refusal(self.name)}")
             self.set_state("stop", force=params["force"])
-            write_stopped(self.name, lambda: self.write_fresh(body), lambda: self.set_state("start"))
+            write_stopped(self.name, lambda: self.write_fresh(body), lambda: self.write_back(current), lambda: self.set_state("start"))
             self.restarted = True
         instance, _etag = self.read()
         return instance or plan.new, True
@@ -466,6 +469,24 @@ class InstanceModule:
     def write_fresh(self, body: dict[str, t.Any]) -> None:
         """Send the update with the ETag of a new read."""
         _fresh, etag = self.read()
+        self.mod.client.write("PUT", self.path, query=self.mod.query(), body=body, etag=etag)
+
+    def write_back(self, old: dict[str, t.Any]) -> None:
+        """Take a change back: write the fields of the instance as they were in O(old), with the ETag of a new read.
+
+        The C(volatile.*) keys are the records of LXD itself, and a stop or a failed start changes them. They stay as they are now.
+        """
+        fresh, etag = self.read()
+        config = {key: value for key, value in ((fresh or {}).get("config") or {}).items() if key.startswith("volatile.")}
+        config.update({key: value for key, value in (old.get("config") or {}).items() if not key.startswith("volatile.")})
+        body = {
+            "architecture": old.get("architecture"),
+            "config": config,
+            "devices": old.get("devices") or {},
+            "profiles": old.get("profiles") or [],
+            "ephemeral": bool(old.get("ephemeral")),
+            "description": old.get("description") or "",
+        }
         self.mod.client.write("PUT", self.path, query=self.mod.query(), body=body, etag=etag)
 
     def set_state(self, action: str, force: bool = False) -> None:

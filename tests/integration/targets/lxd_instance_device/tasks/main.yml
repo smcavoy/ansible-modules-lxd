@@ -223,10 +223,11 @@
       retries: 3
       delay: 2
       until: dv4_server is not failed
-    - name: "DV4: the LXD error without allow_restart, and a restart with it"
+    - name: "DV4: the hint and the LXD error without allow_restart, and a restart with it"
       ansible.builtin.assert:
         that:
           - dv4_result is failed
+          - "'LXD cannot apply device ipv while the instance runs. Set allow_restart. LXD said: ' in dv4_result.msg"
           - "'Device cannot be added when instance is running' in dv4_result.msg"
           - dv4_restart is changed
           - dv4_restart.restarted
@@ -279,6 +280,36 @@
         that:
           - dv6_result is changed
           - dv6_result.restarted
+
+    # An ipvlan NIC on the bridge of eth0: LXD refuses it on the running container, accepts it on the stopped one,
+    # and then refuses the start (the DNS name of the instance would be twice on one network).
+    - name: "DV7: a device that LXD accepts after the stop, and that stops the start, with allow_restart"
+      smcavoy.lxd.lxd_instance_device:
+        instance: "{{ ct }}"
+        name: clash
+        properties:
+          type: nic
+          nictype: ipvlan
+          parent: lxdbr0
+        allow_restart: true
+      register: dv7_result
+      ignore_errors: true
+    - name: "DV7: read the instance"
+      ansible.builtin.uri:
+        url: "{{ ct_url }}"
+      register: dv7_server
+      retries: 3
+      delay: 2
+      until: dv7_server is not failed
+    - name: "DV7: the error of the start, the device is gone again, and the container runs"
+      ansible.builtin.assert:
+        that:
+          - dv7_result is failed
+          - "'Failed start validation' in dv7_result.msg"
+          - "'took the change back and started the instance again: the instance runs with its old configuration' in dv7_result.msg"
+          - dv7_server.json.metadata.status == 'Running'
+          - "'clash' not in dv7_server.json.metadata.devices"
+          - dv7_server.json.metadata.devices.scratch is defined
 
     - name: "C10: check mode predicts a delete"
       smcavoy.lxd.lxd_instance_device:

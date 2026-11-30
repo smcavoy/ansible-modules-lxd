@@ -83,6 +83,9 @@ class FakeLXD:
         self.stopped_refusals: dict[str, str] = {}
         # Instances that do not start: name -> the error text.
         self.start_errors: dict[str, str] = {}
+        # Instances that start only with some configurations: name -> a function that gets the instance and returns the
+        # error text of the start, or None.
+        self.start_checks: dict[str, t.Callable[[dict[str, t.Any]], str | None]] = {}
         # Instances that do not stop without force, as a hung guest.
         self.stuck: set[str] = set()
         # Files in instances: (project, instance, path) -> {"type", "uid", "gid", "mode", "content"}.
@@ -711,6 +714,10 @@ class FakeLXD:
             return self.error(400, "Instance is not running")
         if action == "start" and inst["name"] in self.start_errors:
             return self.error(400, self.start_errors[inst["name"]])
+        if action == "start" and inst["name"] in self.start_checks:
+            refusal = self.start_checks[inst["name"]](inst)
+            if refusal:
+                return self.error(400, refusal)
         if action == "stop" and inst.get("ephemeral"):
             # LXD deletes an ephemeral instance when it stops.
             del self.objects[self.key(path, project)]

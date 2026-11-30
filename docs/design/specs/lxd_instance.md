@@ -107,7 +107,13 @@ Any other error fails the task without a restart, also with `allow_restart: true
 `Cannot allocate more CPUs than available`, fails on a stopped instance too.
 
 If the `PUT` to the stopped instance fails too, the module sends `start` and fails with the error of the `PUT`.
-The message says whether the instance runs again. If only the `start` fails, the message says that the change is in place.
+The message says whether the instance runs again.
+
+If the `PUT` works and only the `start` fails, the change is not made, so the module takes it back: it writes the
+fields as it read them before the change, with the ETag of a new read, sends `start` again, and fails with the error
+of the first `start`. The `volatile.*` keys stay as LXD has them at that moment: a stop and a failed start change them.
+The message says which configuration the instance has and whether it runs. When the result of the `start` is not
+known (the connection broke), the module takes nothing back, because the instance can run.
 The module does not stop an ephemeral instance for a change: LXD deletes an ephemeral instance when it stops.
 
 ### `restarted`
@@ -176,7 +182,10 @@ restarted: false
 | A change needs a restart, without `allow_restart`. | `LXD cannot apply <key> while the instance runs. Set allow_restart. LXD said: <error>` For a device, `<key>` is `device <name>`. |
 | The write to the instance that the module stopped fails. | The LXD error, then `The module stopped instance <name> for this change and started it again: the instance runs with its old configuration.` |
 | That write fails and the start fails too. | The LXD error, then `The module stopped instance <name> for this change and could not start it again: the instance does not run. The start failed: <error>` |
-| The write works and the start fails. | The LXD error of the start, then `The module stopped instance <name> and wrote the change, but the start failed: the instance does not run.` |
+| The write works and the start fails. | The LXD error of the start, then `The module stopped instance <name> and wrote the change, but the start failed. The module took the change back and started the instance again: the instance runs with its old configuration.` |
+| The start fails and the write of the old configuration fails too. | The LXD error of the start, then `... but the start failed. The module could not take the change back: the instance does not run and has the new configuration. The rollback failed: <error>` |
+| The start fails, also after the rollback. | The LXD error of the start, then `... but the start failed. The module took the change back, but the instance did not start again: the instance does not run, and it has its old configuration. The second start failed: <error>` |
+| The result of the start is not known. | The error of the start, then `... but the start failed. The module does not know whether the instance started, so it did not take the change back: the instance has the new configuration.` |
 | A change needs a restart of an ephemeral instance. | `LXD cannot apply <key> while the instance runs. Instance <name> is ephemeral: LXD deletes it when it stops, so the module does not restart it for this change.` |
 | `wait_for` does not pass in time. | `instance <name> did not reach <condition> in <n> seconds` |
 | A stop does not finish in `stop_timeout`. | `instance <name> did not stop in <n> seconds. Set force to force the stop.` |
@@ -216,6 +225,7 @@ The result `instance.location` shows the member.
 | IN16 | A wrong value with `allow_restart`, on a container. | The LXD error. The process ID of the container is the same. |
 | IN17 | A change that LXD refuses on the running and on the stopped container. | The LXD error. The container runs again with its old devices. |
 | IN18 | A wrong value with `allow_restart`, on a VM. | The LXD error. The process ID of the VM is the same. |
+| IN19 | A change that LXD accepts on the stopped container and that stops the start (an `ipvlan` NIC on the bridge of `eth0`), with `allow_restart`. | The LXD error of the start. The container runs again with its old config and devices. |
 
 VM tests upload the split image `lxd_image_vm_meta` and `lxd_image_vm_rootfs`, and use it with
 `config: {"boot.mode": "uefi-nosecureboot"}`, one CPU and 384 MiB of memory.

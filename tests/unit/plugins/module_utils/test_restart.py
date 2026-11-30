@@ -74,8 +74,70 @@ def test_write_stopped_keeps_the_error_of_the_write():
         raise LXDClientError("Precondition Failed", status=412)
 
     with pytest.raises(LXDClientError) as caught:
-        write_stopped("web", write, lambda: calls.append("start"))
+        write_stopped("web", write, lambda: calls.append("undo"), lambda: calls.append("start"))
     assert calls == ["write", "start"]
     # The module runs a second time after a 412: the error keeps its status.
     assert caught.value.status == 412
     assert caught.value.message.startswith("Precondition Failed. The module stopped instance web for this change and started it again")
+
+
+def failing(calls, name, errors):
+    """Return a step that records its name and raises the next error of O(errors), if one is left."""
+
+    def step():
+        calls.append(name)
+        error = errors.pop(0) if errors else None
+        if error is not None:
+            raise error
+
+    return step
+
+
+def test_write_stopped_takes_the_change_back_when_only_the_start_fails():
+    calls: list[str] = []
+    start = failing(calls, "start", [LXDClientError("Failed to start device", status=400)])
+    with pytest.raises(LXDClientError) as caught:
+        write_stopped("web", lambda: calls.append("write"), lambda: calls.append("undo"), start)
+    # Before: no undo and no second start. The instance stayed stopped with the new configuration.
+    assert calls == ["write", "start", "undo", "start"]
+    assert caught.value.status == 400
+    assert caught.value.message == (
+        "Failed to start device. The module stopped instance web and wrote the change, but the start failed. "
+        "The module took the change back and started the instance again: the instance runs with its old configuration."
+    )
+
+
+def test_write_stopped_says_when_the_rollback_fails():
+    calls: list[str] = []
+    start = failing(calls, "start", [LXDClientError("Failed to start device", status=400)])
+    undo = failing(calls, "undo", [LXDClientError("Invalid devices", status=400)])
+    with pytest.raises(LXDClientError) as caught:
+        write_stopped("web", lambda: calls.append("write"), undo, start)
+    assert calls == ["write", "start", "undo"]
+    assert caught.value.message.startswith("Failed to start device. The module stopped instance web and wrote the change, but the start failed. ")
+    assert caught.value.message.endswith(
+        "The module could not take the change back: the instance does not run and has the new configuration. The rollback failed: Invalid devices"
+    )
+
+
+def test_write_stopped_says_when_the_start_after_the_rollback_fails():
+    calls: list[str] = []
+    start = failing(calls, "start", [LXDClientError("Failed to start device", status=400), LXDClientError("No memory", status=500)])
+    with pytest.raises(LXDClientError) as caught:
+        write_stopped("web", lambda: calls.append("write"), lambda: calls.append("undo"), start)
+    assert calls == ["write", "start", "undo", "start"]
+    assert caught.value.message.startswith("Failed to start device. ")
+    assert caught.value.message.endswith(
+        "The module took the change back, but the instance did not start again: the instance does not run, and it has its old configuration. "
+        "The second start failed: No memory"
+    )
+
+
+def test_write_stopped_takes_nothing_back_when_the_result_of_the_start_is_not_known():
+    calls: list[str] = []
+    start = failing(calls, "start", [LXDClientError("The connection broke", outcome_unknown=True)])
+    with pytest.raises(LXDClientError) as caught:
+        write_stopped("web", lambda: calls.append("write"), lambda: calls.append("undo"), start)
+    # The instance can run with the new configuration, so a write of the old one is not safe.
+    assert calls == ["write", "start"]
+    assert "did not take the change back: the instance has the new configuration" in caught.value.message
