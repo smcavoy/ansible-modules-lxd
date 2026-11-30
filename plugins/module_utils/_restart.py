@@ -65,6 +65,14 @@ def live_refusal(message: str) -> str | None:
     return None
 
 
+def restart_hint(what: str, message: str) -> str:
+    """Return the failure message for a change that needs a restart, in a task that does not allow one.
+
+    O(what) is the result of L(live_refusal), and O(message) is the error of LXD.
+    """
+    return f"LXD cannot apply {what} while the instance runs. Set allow_restart. LXD said: {message}"
+
+
 def ephemeral_refusal(name: str) -> str:
     """Return the message for a restart that an ephemeral instance cannot have: LXD deletes it when it stops."""
     return f"Instance {name} is ephemeral: LXD deletes it when it stops, so the module does not restart it for this change."

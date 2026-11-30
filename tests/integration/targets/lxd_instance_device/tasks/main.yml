@@ -223,10 +223,11 @@
       retries: 3
       delay: 2
       until: dv4_server is not failed
-    - name: "DV4: the LXD error without allow_restart, and a restart with it"
+    - name: "DV4: the hint and the LXD error without allow_restart, and a restart with it"
       ansible.builtin.assert:
         that:
           - dv4_result is failed
+          - "'LXD cannot apply device ipv while the instance runs. Set allow_restart. LXD said: ' in dv4_result.msg"
           - "'Device cannot be added when instance is running' in dv4_result.msg"
           - dv4_restart is changed
           - dv4_restart.restarted

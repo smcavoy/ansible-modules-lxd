@@ -281,7 +281,7 @@ from ansible_collections.smcavoy.lxd.plugins.module_utils._resource import (
     plan_common,
     warn_create_only,
 )
-from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import ephemeral_refusal, live_refusal, write_stopped
+from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import ephemeral_refusal, live_refusal, restart_hint, write_stopped
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
@@ -457,7 +457,7 @@ class InstanceModule:
             if key is None:
                 raise
             if not params["allow_restart"]:
-                self.mod.fail(f"LXD cannot apply {key} while the instance runs. Set allow_restart. LXD said: {exc.message}")
+                self.mod.fail(restart_hint(key, exc.message))
             if current.get("ephemeral"):
                 self.mod.fail(f"LXD cannot apply {key} while the instance runs. {ephemeral_refusal(self.name)}")
             self.set_state("stop", force=params["force"])

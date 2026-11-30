@@ -65,6 +65,8 @@ options:
     type: bool
     default: false
 notes:
+  - LXD cannot add, change, or remove some devices while the instance runs, for example an C(ipvlan) NIC of a container.
+    Without O(allow_restart=true), the module fails, names the device, and says to set O(allow_restart).
   - A device with the same name in a profile does not count. An instance device overrides it, and the profile stays as it is.
 seealso:
   - module: smcavoy.lxd.lxd_instance
@@ -118,7 +120,7 @@ import typing as t
 from ansible_collections.smcavoy.lxd.plugins.module_utils._client import LXDClientError, api_path
 from ansible_collections.smcavoy.lxd.plugins.module_utils._config import normalize_device
 from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModule
-from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import ephemeral_refusal, live_refusal, write_stopped
+from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import ephemeral_refusal, live_refusal, restart_hint, write_stopped
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from collections.abc import Callable
@@ -154,8 +156,11 @@ class DeviceModule:
         try:
             self.write(instance, devices, etag)
         except LXDClientError as exc:
-            if not (self.mod.params["allow_restart"] and instance.get("status") in RUN_STATUSES and live_refusal(exc.message)):
+            what = live_refusal(exc.message)
+            if what is None or instance.get("status") not in RUN_STATUSES:
                 raise
+            if not self.mod.params["allow_restart"]:
+                self.mod.fail(restart_hint(what, exc.message))
             if instance.get("ephemeral"):
                 self.mod.fail(f"{exc.message}. {ephemeral_refusal(self.instance)}")
             state_path = api_path("instances", self.instance, "state")

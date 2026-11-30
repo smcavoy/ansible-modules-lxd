@@ -229,6 +229,38 @@ def test_device_restarts_for_each_refusal_of_a_live_change(web, run, refusal, na
     assert actions(web) == ["stop", "start"]
 
 
+@pytest.mark.parametrize(("refusal", "named"), [pytest.param(*value, id=key) for key, value in REFUSALS.items()])
+def test_device_refusal_of_a_live_change_needs_allow_restart(web, run, refusal, named):
+    web.cold_only.clear()
+    web.live_refusals["web"] = OPERATION + refusal
+    result = run(lxd_instance_device, DEVICE_CHANGE)
+    assert result.get("failed") is True, result
+    # Before: only the LXD error, with no word about allow_restart. The wording is the one of lxd_instance.
+    assert result["msg"] == f"LXD cannot apply {named} while the instance runs. Set allow_restart. LXD said: {OPERATION}{refusal}"
+    assert actions(web) == []
+    assert web.get(PATH)["devices"] == {}
+
+
+@pytest.mark.parametrize("module", [lxd_instance, lxd_instance_device], ids=["lxd_instance", "lxd_instance_device"])
+@pytest.mark.parametrize("error", [pytest.param(value, id=key) for key, value in NO_CURE.items()])
+def test_no_hint_for_an_error_that_a_restart_does_not_cure(web, run, module, error):
+    web.cold_only.clear()
+    web.live_refusals["web"] = OPERATION + error
+    result = run(module, CHANGE if module is lxd_instance else DEVICE_CHANGE)
+    assert result.get("failed") is True, result
+    assert result["msg"] == OPERATION + error
+    assert actions(web) == []
+
+
+def test_no_hint_for_a_refusal_on_a_stopped_instance(web, run):
+    # A stopped instance does not get these errors from LXD. If it does, a restart is not the cure.
+    web.get(PATH)["status"] = "Stopped"
+    web.stopped_refusals["web"] = OPERATION + REFUSALS["device-add"][0]
+    result = run(lxd_instance_device, DEVICE_CHANGE)
+    assert result.get("failed") is True, result
+    assert result["msg"] == OPERATION + REFUSALS["device-add"][0]
+
+
 @pytest.mark.parametrize("module", [lxd_instance, lxd_instance_device], ids=["lxd_instance", "lxd_instance_device"])
 @pytest.mark.parametrize("error", [pytest.param(value, id=key) for key, value in NO_CURE.items()])
 def test_no_restart_for_an_error_that_a_restart_does_not_cure(web, run, module, error):
