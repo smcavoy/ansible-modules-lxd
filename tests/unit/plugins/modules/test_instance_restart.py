@@ -85,15 +85,74 @@ def test_failed_write_and_failed_start_say_that_the_instance_does_not_run(web, r
     assert START_ERROR in result["msg"]
 
 
+def start_only_with_the_old_configuration(inst: dict[str, t.Any]) -> str | None:
+    """Refuse the start with the change of INSTANCE_ARGS or DEVICE_ARGS, as LXD does for a device whose parent is gone."""
+    # A stop and a failed start change the records of LXD.
+    inst["config"]["volatile.last_state.power"] = "STOPPED"
+    if inst["config"].get("migration.stateful") or "data" in inst["devices"]:
+        return START_ERROR
+    return None
+
+
 @pytest.mark.parametrize(("module", "args"), CASES)
-def test_failed_start_after_the_write_says_that_the_change_is_in_place(web, run, module, args):
+def test_failed_start_after_the_write_takes_the_change_back(web, run, module, args):
+    web.get(PATH)["config"] = {"user.keep": "1", "volatile.last_state.power": "RUNNING"}
+    web.start_checks["web"] = start_only_with_the_old_configuration
+    result = run(module, args)
+    assert result.get("failed") is True, result
+    # Before: the instance stayed stopped with the new configuration, and the module sent one start.
+    assert actions(web) == ["stop", "start", "start"]
+    assert web.get(PATH)["status"] == "Running"
+    assert web.get(PATH)["config"] == {"user.keep": "1", "volatile.last_state.power": "STOPPED"}
+    assert web.get(PATH)["devices"] == {}
+    assert result["msg"] == (
+        f"{START_ERROR}. The module stopped instance web and wrote the change, but the start failed. "
+        "The module took the change back and started the instance again: the instance runs with its old configuration."
+    )
+
+
+def test_failed_start_puts_a_changed_device_back_and_keeps_the_other_devices(web, run):
+    old = {"type": "disk", "path": "/data", "source": "/srv/old"}
+    web.get(PATH)["devices"] = {"data": dict(old), "eth0": {"type": "nic", "network": "lxdbr0"}}
+    web.start_checks["web"] = lambda inst: START_ERROR if inst["devices"]["data"]["source"] == "/srv/data" else None
+    result = run(lxd_instance_device, DEVICE_ARGS)
+    assert result.get("failed") is True, result
+    assert web.get(PATH)["devices"] == {"data": old, "eth0": {"type": "nic", "network": "lxdbr0"}}
+    assert web.get(PATH)["status"] == "Running"
+    assert "took the change back and started the instance again" in result["msg"]
+
+
+@pytest.mark.parametrize(("module", "args"), CASES)
+def test_failed_start_and_failed_rollback_say_that_the_new_configuration_is_in_place(web, run, module, args):
+    def start(inst: dict[str, t.Any]) -> str:
+        # From now on LXD refuses each write to the stopped instance, so the rollback fails.
+        web.stopped_refusals["web"] = STOPPED_REFUSAL
+        return START_ERROR
+
+    web.start_checks["web"] = start
+    result = run(module, args)
+    assert result.get("failed") is True, result
+    assert actions(web) == ["stop", "start"]
+    assert web.get(PATH)["status"] == "Stopped"
+    assert web.get(PATH)["config"] or web.get(PATH)["devices"]
+    assert result["msg"].startswith(START_ERROR)
+    assert "could not take the change back: the instance does not run and has the new configuration" in result["msg"]
+    assert result["msg"].endswith(f"The rollback failed: {STOPPED_REFUSAL}")
+
+
+@pytest.mark.parametrize(("module", "args"), CASES)
+def test_failed_start_before_and_after_the_rollback_says_that_the_instance_does_not_run(web, run, module, args):
     web.start_errors["web"] = START_ERROR
     result = run(module, args)
     assert result.get("failed") is True, result
+    # Before: the instance stayed stopped with the new configuration.
+    assert actions(web) == ["stop", "start", "start"]
     assert web.get(PATH)["status"] == "Stopped"
+    assert web.get(PATH)["config"] == {}
+    assert web.get(PATH)["devices"] == {}
     assert result["msg"].startswith(START_ERROR)
-    # Before: only the LXD error of the start.
-    assert "wrote the change, but the start failed: the instance does not run" in result["msg"]
+    assert "took the change back, but the instance did not start again: the instance does not run, and it has its old configuration" in result["msg"]
+    assert result["msg"].endswith(f"The second start failed: {START_ERROR}")
 
 
 @pytest.mark.parametrize(("module", "args"), CASES)

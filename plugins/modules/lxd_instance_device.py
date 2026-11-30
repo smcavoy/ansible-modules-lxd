@@ -58,6 +58,9 @@ options:
       - The module stops the instance, writes the change, and starts the instance. If LXD refuses the change on the stopped
         instance too, the module starts the instance again and fails with the error of LXD. The message says whether the
         instance runs.
+      - If LXD accepts the change and the instance then does not start, the module puts the device back as it was, starts
+        the instance again, and fails with the error of the start. The message says which configuration the instance has and
+        whether it runs.
       - The module does not restart an ephemeral instance, because LXD deletes it when it stops. The task fails.
     type: bool
     default: false
@@ -118,6 +121,8 @@ from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModu
 from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import ephemeral_refusal, live_refusal, write_stopped
 
 if t.TYPE_CHECKING:  # pragma: no cover
+    from collections.abc import Callable
+
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
 
 # A frozen instance, and one that its guest marked as ready, also run.
@@ -144,34 +149,46 @@ class DeviceModule:
 
     def put(self, instance: dict[str, t.Any], devices: dict[str, t.Any], etag: str | None) -> None:
         """Write the instance back with the new devices. Restart it if LXD needs that and the task allows it."""
-        body = {key: instance.get(key) for key in PUT_FIELDS}
-        body["devices"] = devices
-        body["ephemeral"] = bool(body["ephemeral"])
         if self.mod.check_mode:
             return
         try:
-            self.mod.client.write("PUT", self.path, query=self.mod.query(), body=body, etag=etag)
+            self.write(instance, devices, etag)
         except LXDClientError as exc:
             if not (self.mod.params["allow_restart"] and instance.get("status") in RUN_STATUSES and live_refusal(exc.message)):
                 raise
             if instance.get("ephemeral"):
                 self.mod.fail(f"{exc.message}. {ephemeral_refusal(self.instance)}")
             state_path = api_path("instances", self.instance, "state")
+            old = (instance.get("devices") or {}).get(self.name)
             self.mod.client.write("PUT", state_path, query=self.mod.query(), body={"action": "stop", "timeout": 60})
             write_stopped(
                 self.instance,
-                lambda: self.put_fresh(devices),
+                lambda: self.put_fresh(lambda fresh: devices),
+                lambda: self.put_fresh(lambda fresh: self.with_old_device(fresh, old)),
                 lambda: self.mod.client.write("PUT", state_path, query=self.mod.query(), body={"action": "start"}),
             )
             self.restarted = True
 
-    def put_fresh(self, devices: dict[str, t.Any]) -> None:
-        """Read the instance again and write it back with the new devices."""
-        fresh, etag = self.read()
-        body = {key: fresh.get(key) for key in PUT_FIELDS}
+    def write(self, instance: dict[str, t.Any], devices: dict[str, t.Any], etag: str | None) -> None:
+        """Write the instance back with the devices O(devices)."""
+        body = {key: instance.get(key) for key in PUT_FIELDS}
         body["devices"] = devices
         body["ephemeral"] = bool(body["ephemeral"])
         self.mod.client.write("PUT", self.path, query=self.mod.query(), body=body, etag=etag)
+
+    def put_fresh(self, devices_of: Callable[[dict[str, t.Any]], dict[str, t.Any]]) -> None:
+        """Read the instance again and write it back with the devices that O(devices_of) makes from it."""
+        fresh, etag = self.read()
+        self.write(fresh, devices_of(fresh), etag)
+
+    def with_old_device(self, instance: dict[str, t.Any], old: dict[str, t.Any] | None) -> dict[str, t.Any]:
+        """Return the devices of the instance with this device as it was before the change: O(old), or no device for None."""
+        devices = dict(instance.get("devices") or {})
+        if old is None:
+            devices.pop(self.name, None)
+        else:
+            devices[self.name] = old
+        return devices
 
     def present(self) -> None:
         """Make sure that the instance has the device with the wanted properties."""

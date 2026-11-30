@@ -45,7 +45,8 @@ None. The module compares only the one device.
 The module sends back every other field as it read it. On `412`, it reads again and applies only its device. Rule R3.
 A device with the same name in a profile does not count. An instance device overrides it.
 With `allow_restart: true`, the restart rule in the `lxd_instance` spec applies, also for a write that fails on the
-stopped instance and for an ephemeral instance.
+stopped instance and for an ephemeral instance. If the write works and only the start fails, the module puts the
+device back as it was (or removes it), on a new read of the instance, and starts the instance again.
 
 ### `absent`
 
@@ -97,6 +98,7 @@ Fixture: `lxd/standalone`. Standard cases C1 to C5 and C9 to C12. Skip C6 to C8,
 | DV4 | An `ipvlan` NIC for a running container. | The LXD error without `allow_restart`. With it, `restarted` is true. |
 | DV5 | A device that LXD refuses in each run state, with `allow_restart`. The device name holds the word "live". | The LXD error. The process ID of the container is the same. |
 | DV6 | `absent` for the `ipvlan` NIC with `allow_restart`. | `restarted` is true. |
+| DV7 | A device that LXD accepts on the stopped container and that stops the start (an `ipvlan` NIC on the bridge of `eth0`), with `allow_restart`. | The LXD error of the start. The device is gone again, and the container runs. |
 
 ## 12. Hardware exceptions
 
