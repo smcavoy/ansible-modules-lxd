@@ -147,20 +147,25 @@ class PinnedHTTPSConnection(http.client.HTTPSConnection):
     """An HTTPS connection that trusts exactly one server certificate, by its SHA-256 fingerprint.
 
     It checks neither the chain nor the host name, as C(lxc) does for a remote. It checks the certificate before it sends a request.
+    O(also) holds more fingerprints that it trusts in the same way, for a server that changes its certificate in the task.
     """
 
-    def __init__(self, *args: t.Any, fingerprint: str, **kwargs: t.Any) -> None:
+    def __init__(self, *args: t.Any, fingerprint: str, also: tuple[str, ...] = (), **kwargs: t.Any) -> None:
         super().__init__(*args, **kwargs)
         self.fingerprint = fingerprint
+        self.also = also
 
     def connect(self) -> None:
-        """Connect, then compare the server certificate with the pinned fingerprint."""
+        """Connect, then compare the server certificate with the pinned fingerprints."""
         super().connect()
         peer = getattr(self.sock, "getpeercert", None)
         der = peer(binary_form=True) if peer else None
         got = hashlib.sha256(der).hexdigest() if der else "none"
-        if got != self.fingerprint:
+        if got != self.fingerprint and got not in self.also:
             self.close()
+            if self.also:
+                trusted = ", ".join((self.fingerprint, *self.also))
+                raise ssl.SSLCertVerificationError(f"the server certificate has the fingerprint {got}, and the task trusts only {trusted}")
             raise ssl.SSLCertVerificationError(f"the server certificate has the fingerprint {got}, not the server_fingerprint {self.fingerprint}")
 
 
@@ -282,6 +287,8 @@ class LXDClient:
             self.headers["Authorization"] = f"Bearer {bearer_token}"
         self._tls = {"client_cert": client_cert, "client_key": client_key, "server_cert": server_cert, "validate_certs": validate_certs}
         self._fingerprint = normalize_fingerprint(server_fingerprint) if server_fingerprint else None
+        # More fingerprints that new connections trust, see also_trust().
+        self._also_trusted: tuple[str, ...] = ()
         self._context: ssl.SSLContext | None = None
         self._conn: http.client.HTTPConnection | None = None
         self._proven = False
@@ -334,8 +341,35 @@ class LXDClient:
     def _https(self, host: str, port: int) -> http.client.HTTPSConnection:
         """Return a new HTTPS connection, pinned when O(server_fingerprint) is set."""
         if self._fingerprint:
-            return PinnedHTTPSConnection(host, port, timeout=self.timeout, context=self._context, fingerprint=self._fingerprint)
+            return PinnedHTTPSConnection(host, port, timeout=self.timeout, context=self._context, fingerprint=self._fingerprint, also=self._also_trusted)
         return http.client.HTTPSConnection(host, port, timeout=self.timeout, context=self._context)
+
+    def also_trust(self, fingerprint: str) -> None:
+        """Trust one more server certificate, by its SHA-256 fingerprint, on the connections that the client opens from now on.
+
+        This is for a server that changes its certificate in the task: a server that joins a cluster presents the
+        certificate of the cluster at once. From now on the client trusts exactly two certificates. The first is the
+        certificate that the server presents on the open connection; it passed the checks of the task (O(server_cert),
+        O(server_fingerprint), or the system CAs). The second has O(fingerprint). The client checks both by fingerprint,
+        with no chain and no host name, as with O(server_fingerprint). It never trusts any other certificate.
+
+        Nothing changes on a unix socket, and nothing changes with O(validate_certs=false), which checks no certificate.
+        """
+        extra = normalize_fingerprint(fingerprint)
+        if self.unix_socket or not (self._fingerprint or self._tls["validate_certs"]):
+            return
+        if self._conn is None or self._conn.sock is None:
+            # A small read opens a connection, with the checks of the task.
+            self.request("GET", "/")
+        peer = getattr(self._conn.sock if self._conn is not None else None, "getpeercert", None)
+        der = peer(binary_form=True) if peer else None
+        if der:
+            self._fingerprint, self._also_trusted = hashlib.sha256(der).hexdigest(), (extra,)
+        else:
+            # The server closed the connection, so the client cannot name its certificate. Only the new one is trusted.
+            self._fingerprint, self._also_trusted = extra, ()
+        # New connections need the context of a pinned connection. The open connection stays as it is.
+        self._context = None
 
     def close(self) -> None:
         """Close the connection to the server."""

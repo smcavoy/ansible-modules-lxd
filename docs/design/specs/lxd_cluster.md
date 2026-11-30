@@ -58,6 +58,11 @@ LXD needs `cluster.https_address`, or a `core.https_address` that is not a wildc
 The module decodes the token to find the cluster addresses and fingerprint. It never prints the token.
 The join request needs the PEM certificate of the cluster. The module reads it from the token addresses and joins only when its SHA-256 matches the token fingerprint. This answers open question 1.
 A joined server presents the cluster certificate, which names the first member. The module checks the join on a connection that pins that certificate without a host name check.
+The server presents the cluster certificate as soon as it joins, in the middle of the task. So before the join request the
+client starts to trust two certificates on new connections, both by fingerprint: the one of the open connection, which
+passed the checks of the task (`server_cert`, `server_fingerprint`, or the system CAs), and the one with the fingerprint
+of the token. Without this, a wait for the join operation that must reconnect fails the certificate check until `timeout`.
+The client trusts no other certificate. `validate_certs: false` and a unix socket are not changed.
 The joining server must have no instances, pools, or networks that clash with the cluster.
 
 ### `absent`

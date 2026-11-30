@@ -77,6 +77,10 @@ notes:
   - A joined server presents the certificate of the cluster too. That certificate names the first member, not the joined server.
     So a later task with the URL of the joined server fails the host name check of O(server_cert).
     Give such a task O(server_fingerprint) with the fingerprint of the cluster certificate instead.
+  - The server presents the certificate of the cluster as soon as it joins, so the certificate changes in the middle of the task.
+    From the join request on, the module trusts two certificates on its connections to the server, both by fingerprint.
+    They are the one that the server presented before, which passed the checks of the task, and the one of the cluster, whose
+    fingerprint is in the token. It trusts no other certificate. With O(validate_certs=false) the module checks no certificate, as before.
   - The module does not rename members, and it does not check that a clustered server is in the cluster of the token.
 seealso:
   - module: smcavoy.lxd.lxd_cluster_join_token
@@ -273,6 +277,10 @@ class ClusterModule:
             "member_config": join_member_config(params["join_config"]),
         }
         unknown: LXDClientError | None = None
+        # The server presents the certificate of the cluster as soon as it joins. The wait for the join then needs new
+        # connections, and they must trust that certificate too, or a task with server_cert or server_fingerprint waits
+        # until its timeout. The fingerprint is the one of the token, and fetch_certificate() compared it above.
+        self.mod.client.also_trust(str(token["fingerprint"]))
         try:
             self.mod.client.write("PUT", "/1.0/cluster", body=body)
         except LXDClientError as exc:
