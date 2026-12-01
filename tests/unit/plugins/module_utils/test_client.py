@@ -1266,3 +1266,59 @@ def test_a_download_ends_at_its_timeout_when_the_server_stalls_from_the_start(cl
         client.download_to("/1.0/images/f/export", out)
     assert server.timeouts == [120]
     assert clock.now - start == 120
+
+
+# ----------------------------------------------------------------------
+# A write that is a part of a larger step (the join of lxd_cluster): the request and the wait end at the deadline of
+# the step, with no lower bound for an attempt. The caller makes the last attempt of the step itself.
+
+
+def test_a_wait_without_a_lower_bound_ends_at_the_deadline_of_its_step(clock):
+    client = make_client([])
+    client.timeout = 3
+    server = HangingServer([ROOT, POST_ASYNC], clock, hangs=100)
+    start = clock.now
+    server.deadline = start + 3
+    client.server_fake = server
+    with pytest.raises(LXDClientError) as exc:
+        client.write("POST", "/1.0/instances", body={"name": "vm"}, deadline=start + 3, floor=0)
+    # With the lower bound: one attempt of 10 s.
+    assert server.attempts == [(3, 3)]
+    assert clock.now - start == 3
+    assert "did not finish in 3 seconds" in exc.value.message
+    assert exc.value.outcome_unknown is True
+
+
+def test_a_wait_without_a_lower_bound_makes_no_attempt_after_a_pause_that_ends_at_the_deadline(clock):
+    client = make_client([ROOT, POST_ASYNC, reset(), reset(), reset(), WAIT_SUCCESS])
+    client.timeout = 4
+    start = clock.now
+    with pytest.raises(LXDClientError) as exc:
+        client.write("POST", "/1.0/instances", body={"name": "vm"}, deadline=start + 4, floor=0)
+    assert clock.now - start == 4
+    # The error is the one of the last attempt that the wait made.
+    assert "The last error: Cannot reach LXD" in exc.value.message and "Connection reset" in exc.value.message
+    assert [item[0] for item in client.server_fake.sent] == ["GET", "POST", "GET", "GET", "GET"]
+
+
+def test_a_wait_without_a_lower_bound_still_succeeds_in_time(clock):
+    client = make_client([ROOT, POST_ASYNC, reset(), WAIT_EXPIRED, WAIT_SUCCESS])
+    client.timeout = 30
+    assert client.write("POST", "/1.0/instances", body={"name": "vm"}, deadline=clock.now + 30, floor=0) == {"done": True}
+
+
+def test_a_request_without_a_lower_bound_sends_nothing_when_no_time_is_left(clock):
+    client = make_client([PROFILE])
+    with pytest.raises(LXDClientError, match="Cannot reach LXD.*timed out"):
+        client.request("GET", "/1.0/profiles/web", deadline=clock.now - 1, floor=0)
+    assert client.server_fake.sent == []
+
+
+def test_the_get_before_a_write_shares_the_deadline_of_the_step(clock):
+    client, server = timed_client(clock, [Stall(), Stall(), Stall()])
+    start = clock.now
+    with pytest.raises(LXDClientError, match="Cannot reach LXD"):
+        client.write("PUT", "/1.0/profiles/web", body={"config": {}}, deadline=start + 30, floor=0)
+    assert server.timeouts == [30]
+    assert clock.now - start == 30
+    assert [item[0] for item in server.sent] == ["GET"]

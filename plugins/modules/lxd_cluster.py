@@ -154,7 +154,8 @@ from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModu
 if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
 
-# The most seconds that the read of the cluster state after a join gets, for all its attempts together.
+# The most seconds that the read of the cluster state after a join gets, for all its attempts together. It gets less
+# when the join step has less time left, see ClusterModule.joined().
 CHECK_SECONDS = 60
 
 
@@ -284,8 +285,14 @@ class ClusterModule:
         # connections, and they must trust that certificate too, or a task with server_cert or server_fingerprint waits
         # until its timeout. The fingerprint is the one of the token, and fetch_certificate() compared it above.
         self.mod.client.also_trust(str(token["fingerprint"]))
+        # The join is one step with one deadline: the request, the wait for its operation, and the check after it.
+        # The request and the wait end at the deadline (floor 0). The one attempt that the time rule of the client
+        # allows after a deadline, of MIN_ATTEMPT_SECONDS, belongs to the check. So the wait keeps the whole timeout,
+        # the check always has time for a connect, a TLS handshake and a small answer, and the step ends at most
+        # MIN_ATTEMPT_SECONDS after its deadline.
+        deadline = time.monotonic() + self.mod.client.timeout
         try:
-            self.mod.client.write("PUT", "/1.0/cluster", body=body)
+            self.mod.client.write("PUT", "/1.0/cluster", body=body, deadline=deadline, floor=0)
         except LXDClientError as exc:
             # A failed operation or an HTTP error is a real failure. A broken connection is not: the server restarts its
             # API and changes its certificate when it joins. The request, or the wait for its operation, can then break
@@ -296,7 +303,8 @@ class ClusterModule:
             self.mod.warn(f"The connection broke during the join: {exc.message}. The module checks the result.")
         self.mod.client.close()
         try:
-            cluster = self.read_with_cluster_cert(pem)
+            # After a join that took little time, the check gets CHECK_SECONDS, as before.
+            cluster = self.read_with_cluster_cert(pem, min(time.monotonic() + CHECK_SECONDS, deadline + MIN_ATTEMPT_SECONDS))
         except LXDClientError as exc:
             if unknown is None:
                 raise
@@ -309,31 +317,31 @@ class ClusterModule:
             self.mod.fail("the server did not join the cluster")
         self.mod.exit(True, before=before, after=after, cluster=cluster, certificate=pem)
 
-    def read_with_cluster_cert(self, pem: str) -> dict[str, t.Any]:
+    def read_with_cluster_cert(self, pem: str, deadline: float) -> dict[str, t.Any]:
         """Read C(GET /1.0/cluster) on a new connection that trusts only the cluster certificate.
 
         The cluster certificate names the first member, not this server. So this connection checks the certificate, but not the host name.
         The server can still restart its API after a join. So a connection error gets the same retries as a read of the client.
 
-        All attempts together get O(timeout) seconds, and CHECK_SECONDS at most. The socket timeout of an attempt is the
-        time that is left of that (not less than MIN_ATTEMPT_SECONDS, and not more than the whole time), and no attempt
-        starts when the time is over. So a server that accepts the connection and then stalls the TLS handshake, or
-        sends no answer, holds the read for that time once, and not once for each attempt.
+        All attempts together end at O(deadline) (a time.monotonic() value). The socket timeout of an attempt is the
+        time that is left, and no attempt starts when its pause would end after the deadline. So a server that accepts
+        the connection and then stalls the TLS handshake, or sends no answer, holds the read until the deadline, and
+        not longer.
         """
         if self.mod.client.unix_socket:
             # The unix socket has no certificate, so the normal client still works.
-            return self.read()
-        budget = min(self.mod.client.timeout, CHECK_SECONDS)
-        deadline = time.monotonic() + budget
+            cluster = self.mod.client.request("GET", "/1.0/cluster", deadline=deadline, floor=0).envelope.get("metadata")
+            return cluster or {}
         for attempt in range(SAFE_ATTEMPTS):
             conn = self.cluster_connection(pem)
-            conn.timeout = min(budget, max(MIN_ATTEMPT_SECONDS, deadline - time.monotonic()))
+            conn.timeout = max(0.001, deadline - time.monotonic())
             try:
                 conn.request("GET", "/1.0/cluster", headers=dict(self.mod.client.headers))
                 response = conn.getresponse()
                 reply = json.loads(response.read() or b"{}")
             except (OSError, ValueError, http.client.HTTPException) as exc:
-                if attempt + 1 < SAFE_ATTEMPTS and time.monotonic() < deadline and not isinstance(exc, ssl.SSLCertVerificationError):
+                in_time = time.monotonic() + attempt + 1 < deadline
+                if attempt + 1 < SAFE_ATTEMPTS and in_time and not isinstance(exc, ssl.SSLCertVerificationError):
                     time.sleep(attempt + 1)
                     continue
                 raise LXDClientError(f"cannot read the cluster state after the join: {exc}") from exc

@@ -63,11 +63,18 @@ client starts to trust two certificates on new connections, both by fingerprint:
 passed the checks of the task (`server_cert`, `server_fingerprint`, or the system CAs), and the one with the fingerprint
 of the token. Without this, a wait for the join operation that must reconnect fails the certificate check until `timeout`.
 The client trusts no other certificate. `validate_certs: false` and a unix socket are not changed.
-The wait for the join operation ends at `timeout`, as each wait of the client does: the socket timeout of a connect,
-a TLS handshake or a read of the wait is the time that is left, with a lower bound of 10 seconds for one attempt. A
-server that accepts a connection and then stalls cannot hold the wait longer. The read of the cluster state after the
-join gets `timeout` seconds, 60 at most, for all its attempts together. So a join to a server that stalls each
-connection fails after `timeout` plus that read, and not after `timeout` plus 30 seconds plus three times that read.
+The join is one step of the time rule (shared rule R2): the join request, the wait for its operation and the read of
+the cluster state after it (the check) share one deadline, `timeout` seconds after the start of the join request.
+The request and the wait end at that deadline: the socket timeout of a connect, a TLS handshake or a read is the time
+that is left, with no lower bound. So the wait keeps the whole `timeout`. The one attempt of 10 seconds that the rule
+allows after a deadline belongs to the check. The check, with all its attempts, ends 10 seconds after the deadline of
+the join, and 60 seconds after its own start at most. So the check has at least 10 seconds, also when the wait used
+the whole `timeout`: that is the time that the client gives a connect, a TLS handshake and a small answer everywhere
+else, and the three attempts and the two pauses (1 and 2 seconds) for a connection that breaks at once fit in it.
+After a join that took little time, the check has 60 seconds, as before. The module never drops the check: after a
+connection break, only the check tells a join that worked from one that did not. A join to a server that stalls each
+connection so fails at most 10 seconds after `timeout`. Over a unix socket, the client reads the cluster state, with
+the same deadline.
 The joining server must have no instances, pools, or networks that clash with the cluster.
 
 ### `absent`
