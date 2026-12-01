@@ -1,4 +1,4 @@
-# Goal: the modules come through network faults to LXD: a stall, a long break, a break and a stall past timeout, a reset during a large download.
+# Goal: the modules come through network faults to LXD: a stall, a long break, a break and a stall past timeout, a read past timeout, a reset during a large download.
 ---
 # Copyright (c) 2026, Sean McAvoy
 # GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
@@ -135,6 +135,47 @@
           - fn5_seconds | float >= 40
           - fn5_seconds | float <= 60
         fail_msg: "the task took {{ fn5_seconds }} s: {{ fn5_result.msg | default('') }}"
+
+    # FN6: packets are lost before the task starts, for longer than three times timeout. No answer and no reset
+    # arrives, so the connect of a plain read ends only at its socket timeout. The read must end at timeout (20 s),
+    # and not after three attempts of 20 s each: the attempts of one request share one deadline. The 40 s below are
+    # timeout, the lower bound of one attempt (10 s), and 10 s for the start of the module.
+    - name: "FN6: lose all packets for 80 s"
+      ansible.builtin.command: "{{ fault }} start {{ lxd_sandbox_ip }} {{ lxd_port }} drop 0 80"
+      changed_when: true
+    - name: "FN6: wait until the fault is there"
+      ansible.builtin.shell: "iptables -S | grep -c -- '--comment lxd-fault' || true"
+      register: fn6_rules
+      until: fn6_rules.stdout | int > 0
+      retries: 20
+      delay: 1
+      changed_when: false
+    - name: "FN6: the time before the task"
+      ansible.builtin.set_fact:
+        fn6_start: "{{ now().timestamp() }}"
+    - name: "FN6: a plain read"
+      smcavoy.lxd.lxd_server_info:
+        timeout: 20
+      register: fn6_result
+      ignore_errors: true
+    - name: "FN6: the time after the task"
+      ansible.builtin.set_fact:
+        fn6_seconds: "{{ now().timestamp() - (fn6_start | float) }}"
+    - name: "FN6: wait until the fault ends"
+      ansible.builtin.shell: "iptables -S | grep -c -- '--comment lxd-fault' || true"
+      register: fn6_rules
+      until: fn6_rules.stdout | int == 0
+      retries: 60
+      delay: 5
+      changed_when: false
+    - name: "FN6: the read failed at its timeout"
+      ansible.builtin.assert:
+        that:
+          - fn6_result is failed
+          - "'Cannot reach LXD' in fn6_result.msg"
+          - fn6_seconds | float >= 20
+          - fn6_seconds | float <= 40
+        fail_msg: "the task took {{ fn6_seconds }} s: {{ fn6_result.msg | default('') }}"
 
     # FN4: a reset in the middle of a large download. The read retry starts the file again, and the
     # file is complete.

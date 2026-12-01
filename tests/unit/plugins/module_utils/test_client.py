@@ -1070,3 +1070,199 @@ def test_a_head_of_a_missing_path_sends_no_get_for_the_error_text():
     client = make_client([FakeResponse(404, b""), ("GET", "/1.0/instances/web", 200, {"type": "sync", "metadata": {"name": "web"}}, {})])
     assert client.head(FILES, {"path": "/nope"}) is None
     assert [(item[0], item[1]) for item in client.server_fake.sent] == [("HEAD", FILES + "?path=%2Fnope"), ("GET", "/1.0/instances/web")]
+
+
+# ----------------------------------------------------------------------
+# A plain request to a server that accepts the connection and then sends nothing. Before, each of the three attempts
+# of a read ran into its own socket timeout: with timeout 120 one GET took 363 s. The attempts of one request now
+# share one deadline, the timeout from the start of the request.
+
+
+class Stall:
+    """The server accepts the connection and sends nothing. The attempt ends at its socket timeout."""
+
+
+class After:
+    """The server gives O(answer) after O(seconds)."""
+
+    def __init__(self, seconds, answer):
+        self.seconds = seconds
+        self.answer = answer
+
+
+class TimedServer(FakeServer):
+    """A server whose answers take time on the fake clock. It records the socket timeout of each attempt."""
+
+    def __init__(self, answers, clock):
+        super().__init__(answers)
+        self.clock = clock
+        self.timeouts: list[float] = []
+
+    def handle(self, conn, method, target, body, headers):
+        self.timeouts.append(conn.timeout)
+        answer = self.answers[0]
+        if isinstance(answer, After):
+            self.clock.now += answer.seconds
+            self.answers[0] = answer = answer.answer
+        if isinstance(answer, Stall):
+            self.clock.now += conn.timeout
+            self.answers[0] = TimeoutError("The read operation timed out")
+        super().handle(conn, method, target, body, headers)
+
+
+def timed_client(clock, answers, timeout: int = 120) -> tuple[LXDClient, TimedServer]:
+    client = make_client([])
+    client.timeout = timeout
+    server = TimedServer(answers, clock)
+    client.server_fake = server
+    return client, server
+
+
+def test_get_ends_at_its_timeout_when_the_server_stalls(clock):
+    client, server = timed_client(clock, [Stall(), Stall(), Stall()])
+    start = clock.now
+    with pytest.raises(LXDClientError, match="Cannot reach LXD.*timed out"):
+        client.get("/1.0/profiles/web")
+    # Before: three attempts of 120 s and two pauses, 363 s.
+    assert server.timeouts == [120]
+    assert clock.now - start == 120
+
+
+def test_get_with_a_short_timeout_ends_at_it_when_the_server_stalls(clock):
+    client, server = timed_client(clock, [Stall(), Stall(), Stall()], timeout=3)
+    start = clock.now
+    with pytest.raises(LXDClientError, match="Cannot reach LXD"):
+        client.get("/1.0/profiles/web")
+    # The lower bound of one attempt is for a retry. It does not make the first attempt longer than the timeout.
+    assert server.timeouts == [3]
+    assert clock.now - start == 3
+
+
+def test_a_retry_gets_the_time_that_is_left_of_the_request(clock):
+    # The connection breaks after 100 s, then the server stalls.
+    client, server = timed_client(clock, [After(100, reset()), Stall(), Stall()])
+    start = clock.now
+    with pytest.raises(LXDClientError, match="Cannot reach LXD"):
+        client.get("/1.0/profiles/web")
+    # 100 s, a pause of 1 s, and the 19 s that are left. Before: 120 s for the retry, and a third attempt.
+    assert server.timeouts == [120, 19]
+    assert clock.now - start == 120
+
+
+def test_a_retry_in_the_last_seconds_gets_the_lower_bound_once(clock):
+    client, server = timed_client(clock, [After(115, reset()), Stall(), Stall()])
+    start = clock.now
+    with pytest.raises(LXDClientError, match="Cannot reach LXD"):
+        client.get("/1.0/profiles/web")
+    # 4 s are left after the pause. The retry gets MIN_ATTEMPT_SECONDS, and no attempt follows it.
+    assert server.timeouts == [120, _client.MIN_ATTEMPT_SECONDS]
+    assert clock.now - start <= 120 + _client.MIN_ATTEMPT_SECONDS
+
+
+def test_no_retry_starts_when_its_pause_would_end_after_the_deadline(clock):
+    client, server = timed_client(clock, [After(119.5, reset()), PROFILE])
+    with pytest.raises(LXDClientError, match="Cannot reach LXD.*Connection reset"):
+        client.get("/1.0/profiles/web")
+    assert server.timeouts == [120]
+
+
+def test_a_connection_that_breaks_at_once_still_gets_its_retries_and_pauses(clock):
+    client, server = timed_client(clock, [reset(), reset(), reset()], timeout=5)
+    start = clock.now
+    with pytest.raises(LXDClientError, match="Cannot reach LXD"):
+        client.get("/1.0/profiles/web")
+    # Three attempts, each with the timeout of the task, and pauses of 1 s and 2 s, as before.
+    assert server.timeouts == [5, 5, 5]
+    assert clock.now - start == 3
+
+
+def test_a_get_that_works_at_the_second_attempt_still_works(clock):
+    client, server = timed_client(clock, [After(30, reset()), PROFILE])
+    meta, _etag = client.get("/1.0/profiles/web")
+    assert meta == {"name": "web"}
+    assert server.timeouts == [120, 89]
+
+
+def test_a_write_that_stalls_is_sent_once_with_the_whole_timeout(clock):
+    client, server = timed_client(clock, [ROOT, Stall(), PUT_OK])
+    start = clock.now
+    with pytest.raises(LXDClientError, match="can have applied the change") as caught:
+        client.write("PUT", "/1.0/profiles/web", body={"config": {}})
+    assert caught.value.outcome_unknown is True
+    assert [item[0] for item in server.sent] == ["GET", "PUT"]
+    assert server.timeouts == [120, 120]
+    assert clock.now - start == 120
+
+
+def test_each_request_of_a_task_has_its_own_deadline(clock):
+    # A request late in a task gets the whole timeout again: the deadline belongs to one request, not to the client.
+    client, server = timed_client(clock, [After(100, PROFILE), After(100, PROFILE), Stall(), Stall(), Stall()])
+    client.get("/1.0/profiles/web")
+    client.get("/1.0/profiles/web")
+    with pytest.raises(LXDClientError, match="Cannot reach LXD"):
+        client.get("/1.0/profiles/web")
+    assert server.timeouts[:3] == [120, 120, 120]
+
+
+def test_the_get_for_the_error_text_of_a_head_gets_the_time_that_is_left(clock):
+    client, server = timed_client(clock, [After(100, FakeResponse(500, b"")), Stall()])
+    start = clock.now
+    with pytest.raises(LXDClientError) as caught:
+        client.head(FILES, {"path": "/x"})
+    assert (caught.value.status, caught.value.message) == (500, "HTTP 500")
+    # Before: 120 s more for the GET.
+    assert server.timeouts == [120, 20]
+    assert clock.now - start == 120
+
+
+class TimedChunks(ChunkedResponse):
+    """A file that comes in pieces, each after O(seconds) on the fake clock. After the pieces it ends, breaks or stalls."""
+
+    def __init__(self, clock, seconds, pieces, then=None, stall=0):
+        super().__init__(200, pieces)
+        self.clock = clock
+        self.seconds = seconds
+        self.then = then
+        self.stall = stall
+
+    def read(self, size=-1):
+        if self.pieces or self.then is None:
+            self.clock.now += self.seconds if self.pieces else 0
+            return super().read(size)
+        self.clock.now += self.stall
+        raise self.then
+
+
+def test_a_long_download_is_not_cut_and_starts_again_after_a_break(clock, tmp_path):
+    # Each piece comes after 100 s, inside the socket timeout. The file takes 300 s, longer than the timeout of 120 s.
+    broken = TimedChunks(clock, 100, [b"abc", b"XXX", b"YYY"], then=reset())
+    whole = TimedChunks(clock, 100, [b"abc", b"def", b"ghi"])
+    client, server = timed_client(clock, [broken, whole])
+    start = clock.now
+    with open(tmp_path / "out", "w+b") as out:
+        resp = client.download_to("/1.0/images/f/export", out)
+    assert (tmp_path / "out").read_bytes() == b"abcdefghi"
+    assert resp.size == 9
+    assert clock.now - start == 601
+    # The second attempt has the timeout as its longest silence again, less the pause before it.
+    assert server.timeouts == [120, 119]
+
+
+def test_a_download_that_stalls_in_the_middle_ends_one_timeout_after_its_last_piece(clock, tmp_path):
+    stalled = TimedChunks(clock, 100, [b"abc", b"def"], then=TimeoutError("The read operation timed out"), stall=120)
+    client, server = timed_client(clock, [stalled, Stall(), Stall()])
+    start = clock.now
+    with open(tmp_path / "out", "w+b") as out, pytest.raises(LXDClientError, match="Cannot reach LXD.*timed out"):
+        client.download_to("/1.0/images/f/export", out)
+    # Before: two more attempts of 120 s each against the server that stalls.
+    assert server.timeouts == [120]
+    assert clock.now - start == 200 + 120
+
+
+def test_a_download_ends_at_its_timeout_when_the_server_stalls_from_the_start(clock, tmp_path):
+    client, server = timed_client(clock, [Stall(), Stall(), Stall()])
+    start = clock.now
+    with open(tmp_path / "out", "w+b") as out, pytest.raises(LXDClientError, match="Cannot reach LXD"):
+        client.download_to("/1.0/images/f/export", out)
+    assert server.timeouts == [120]
+    assert clock.now - start == 120
