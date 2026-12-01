@@ -14,6 +14,8 @@ from __future__ import annotations
 import base64
 import json
 import ssl
+import threading
+import time
 import types
 import typing as t
 
@@ -392,3 +394,92 @@ def test_check_after_a_join_still_retries_a_connection_that_breaks_at_once(serve
         assert len(connections) == 3
         timeouts = [conn.timeout or 0 for conn in connections]
         assert all(3 < timeout <= 3 + _client.MIN_ATTEMPT_SECONDS for timeout in timeouts), timeouts
+
+
+# ----------------------------------------------------------------------
+# The read of the cluster certificate from the addresses of the join token. Before, the module asked one address
+# after the other, and each had its own time (the timeout of the task, 30 s at most). A token with two addresses that
+# stall and a third that answers took 60 s before the join started, and a token whose three addresses stall took 90 s.
+# All addresses now share one deadline, and an address does not wait for the one before it.
+
+STALLS_1, STALLS_2, REFUSES, ANSWERS = "192.0.2.11:8443", "192.0.2.12:8443", "192.0.2.13:8443", "192.0.2.21:8443"
+
+
+def token_for(addresses: list[str]) -> str:
+    return base64.b64encode(json.dumps({"server_name": "n2", "fingerprint": CLUSTER_FINGERPRINT, "addresses": addresses, "secret": "s"}).encode()).decode()
+
+
+@pytest.fixture
+def members(lxd, monkeypatch):
+    """A server that can join. The addresses of the token stall, refuse or answer. O(lxd.asked) lists (address, timeout)."""
+    standalone(lxd, monkeypatch)
+    lxd.asked = []
+    never = threading.Event()
+
+    def fetch(address, fingerprint, timeout):
+        lxd.asked.append((address, timeout))
+        if address in (STALLS_1, STALLS_2):
+            # No answer until the socket timeout. The real one, because the addresses do not wait for each other.
+            never.wait(timeout)
+            return None
+        return "PEM" if address == ANSWERS else None
+
+    monkeypatch.setattr(lxd_cluster, "fetch_certificate", fetch)
+    return lxd
+
+
+def join(run, addresses: list[str], timeout: int) -> tuple[dict[str, t.Any], float]:
+    """Run the join with a token of O(addresses). Return the result and the seconds that it took."""
+    start = time.perf_counter()
+    result = run(lxd_cluster, dict(ARGS, cluster_token=token_for(addresses), timeout=timeout))
+    return result, time.perf_counter() - start
+
+
+def joined_through(lxd) -> str:
+    """Return the cluster address of the join request."""
+    return [sent[2]["cluster_address"] for sent in lxd.writes() if sent[1] == "/1.0/cluster"][0]
+
+
+def test_an_address_that_answers_wins_when_the_addresses_before_it_stall(members, run):
+    result, seconds = join(run, [STALLS_1, STALLS_2, ANSWERS], timeout=2)
+    assert result.get("failed") is not True, result
+    assert result["changed"] is True
+    assert joined_through(members) == ANSWERS
+    # Before: 2 s for each address that stalls, so 4 s. Now the third address starts after two thirds of a second.
+    assert seconds < 2, seconds
+
+
+def test_the_addresses_share_one_deadline_when_all_stall(members, run):
+    result, seconds = join(run, [STALLS_1, STALLS_2, STALLS_1], timeout=1)
+    assert result.get("failed") is True, result
+    assert result["msg"] == "no address in cluster_token answers with the certificate of the token"
+    # Before: 1 s for each address, so 3 s.
+    assert 1 <= seconds < 2, seconds
+    # No address gets more than the time that is left.
+    assert [address for address, _timeout in members.asked] == [STALLS_1, STALLS_2, STALLS_1]
+    assert all(0 < timeout <= 1 for _address, timeout in members.asked), members.asked
+    assert members.writes() == []
+
+
+def test_the_first_address_is_used_alone_when_it_answers(members, run):
+    result, _seconds = join(run, [ANSWERS, STALLS_1, STALLS_2], timeout=30)
+    assert result["changed"] is True, result
+    assert joined_through(members) == ANSWERS
+    # As before: no connection to another member.
+    assert [address for address, _timeout in members.asked] == [ANSWERS]
+    assert 29 < members.asked[0][1] <= 30
+
+
+def test_the_next_address_is_asked_at_once_when_the_one_before_it_fails(members, run):
+    result, seconds = join(run, [REFUSES, REFUSES, ANSWERS], timeout=30)
+    assert result["changed"] is True, result
+    assert joined_through(members) == ANSWERS
+    assert [address for address, _timeout in members.asked] == [REFUSES, REFUSES, ANSWERS]
+    assert seconds < 1, seconds
+
+
+def test_join_fails_at_once_when_every_address_fails(members, run):
+    result, seconds = join(run, [REFUSES, REFUSES], timeout=30)
+    assert result.get("failed") is True, result
+    assert result["msg"] == "no address in cluster_token answers with the certificate of the token"
+    assert seconds < 1, seconds

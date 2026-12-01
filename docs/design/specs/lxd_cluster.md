@@ -57,6 +57,18 @@ LXD needs `cluster.https_address`, or a `core.https_address` that is not a wildc
 
 The module decodes the token to find the cluster addresses and fingerprint. It never prints the token.
 The join request needs the PEM certificate of the cluster. The module reads it from the token addresses and joins only when its SHA-256 matches the token fingerprint. This answers open question 1.
+The token lists the addresses of the members that were online and not evacuated when LXD made it, in the order of the
+LXD database (the order in which the members joined). Each address leads to the same cluster and presents the same
+certificate, so the first one that answers will do; `lxd init` also takes the addresses in this order and uses the
+first one that connects. The read of the certificate is one step of the time rule (shared rule R2), with one deadline
+for all addresses: `timeout` seconds, 30 at most. The module asks the addresses in the order of the token, but it does
+not wait for one address before it asks the next. The next address starts 1 second after the one before it (sooner
+when the time is short, so that all addresses start in the first half of it), or at once when all earlier ones failed.
+Each address has the time that is left until the deadline, with no lower bound, so the step ends at the deadline. The
+first address that presents the certificate of the token is the `cluster_address` of the join request. So a healthy
+first address is used as before, with no connection to another member, and a member that answers is used although an
+address before it accepts no connection or stalls. An address whose certificate does not match counts as failed, and
+the module asks the others.
 A joined server presents the cluster certificate, which names the first member. The module checks the join on a connection that pins that certificate without a host name check.
 The server presents the cluster certificate as soon as it joins, in the middle of the task. So before the join request the
 client starts to trust two certificates on new connections, both by fingerprint: the one of the open connection, which
