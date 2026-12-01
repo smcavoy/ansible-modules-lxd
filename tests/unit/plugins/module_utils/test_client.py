@@ -746,13 +746,23 @@ class HangingServer(FakeServer):
         super().__init__(answers)
         self.clock = clock
         self.hangs = hangs
+        self.hangs_after = 0
+        self.deadline = 0.0
+        self.attempts: list[tuple[float, float]] = []
 
     def handle(self, conn, method, target, body, headers):
-        if "/wait" in target and self.hangs > 0:
+        if "/wait" in target and self.hangs_after > 0:
+            # The first wait requests get the answers of the list.
+            self.hangs_after -= 1
+        elif "/wait" in target and self.hangs > 0:
             self.hangs -= 1
             self.sent.append((method, target, body, dict(headers or {}), self.connections.index(conn)))
+            # The time that was left of the wait when the attempt started, and the socket timeout that the attempt got.
+            self.attempts.append((self.deadline - self.clock.now, conn.timeout))
             self.clock.now += conn.timeout
-            raise TimeoutError("The read operation timed out")
+            # No answer: a getresponse after this fails too, and does not return the answer to the request before.
+            self.response = TimeoutError("The read operation timed out")
+            raise self.response
         super().handle(conn, method, target, body, headers)
 
 
@@ -764,10 +774,109 @@ def test_wait_gives_up_near_the_deadline_when_the_connection_hangs(clock):
     with pytest.raises(LXDClientError) as exc:
         client.write("POST", "/1.0/instances", body={"name": "vm"})
     assert "did not finish in 40 seconds" in exc.value.message
-    # 40 s of timeout and 30 s of grace for the answer, and not three socket timeouts more.
-    assert clock.now - start <= 40 + 30 + 5
+    # Not three socket timeouts more. Since the fix below, also no 30 s more for the answer.
+    assert clock.now - start <= 40
     waits = [s for s in client.server_fake.sent if "/wait" in s[1]]
     assert len(waits) == 1
+
+
+# A server that accepts the connection and then stalls the TLS handshake, or sends no answer (seen in a live join
+# through a test TLS server): each attempt ran into a socket timeout of the slice and 30 s more, and the wait ended
+# 30 s after its deadline. The socket timeout of an attempt is now the time that is left.
+
+
+def stalled_wait(clock, timeout: int) -> tuple[LXDClient, HangingServer, LXDClientError]:
+    """Run a write whose wait meets a server that stalls each connection. Return the client, the server and the error."""
+    client = make_client([])
+    client.timeout = timeout
+    server = HangingServer([ROOT, POST_ASYNC], clock, hangs=100)
+    server.deadline = clock.now + timeout
+    client.server_fake = server
+    with pytest.raises(LXDClientError) as exc:
+        client.write("POST", "/1.0/instances", body={"name": "vm"})
+    return client, server, exc.value
+
+
+def test_wait_ends_at_its_deadline_when_the_server_stalls(clock):
+    start = clock.now
+    _client_, server, error = stalled_wait(clock, 120)
+    # Before: 150 s, the timeout and 30 s more.
+    assert clock.now - start <= 120
+    # No connect, handshake or read gets more time than the wait has left.
+    assert len(server.attempts) == 2
+    assert all(socket_timeout <= left for left, socket_timeout in server.attempts), server.attempts
+    # The error of a timeout, as before.
+    assert "did not finish in 120 seconds" in error.message
+    assert "can still run on the server" in error.message
+    assert "The last error: Cannot reach LXD" in error.message
+    assert error.outcome_unknown is True
+    assert error.operation == "op9"
+
+
+def test_wait_attempt_has_a_lower_bound_with_a_short_timeout(clock):
+    start = clock.now
+    _client_, server, error = stalled_wait(clock, 3)
+    # One attempt gets MIN_ATTEMPT_SECONDS, so that a short timeout does not fail a slow connect. Before: 33 s.
+    assert server.attempts == [(3, _client.MIN_ATTEMPT_SECONDS)]
+    assert clock.now - start == _client.MIN_ATTEMPT_SECONDS
+    assert "did not finish in 3 seconds" in error.message
+
+
+class SlicingServer(FakeServer):
+    """A server on which each wait slice runs out. It notes the slice and the socket timeout of each wait request."""
+
+    def __init__(self, clock):
+        super().__init__([ROOT, POST_ASYNC])
+        self.clock = clock
+        self.slices: list[tuple[int, float]] = []
+
+    def handle(self, conn, method, target, body, headers):
+        if "/wait" in target:
+            wait_slice = int(target.rsplit("timeout=", 1)[1])
+            self.slices.append((wait_slice, conn.timeout))
+            self.clock.now += wait_slice
+            self.answers.append(WAIT_EXPIRED)
+        super().handle(conn, method, target, body, headers)
+
+
+def test_wait_asks_for_slices_that_end_before_the_socket_timeout(clock):
+    client = make_client([])
+    client.timeout = 120
+    client.server_fake = SlicingServer(clock)
+    start = clock.now
+    with pytest.raises(LXDClientError) as exc:
+        client.write("POST", "/1.0/instances", body={"name": "vm"})
+    # The answer of LXD to a slice that ran out has WAIT_ANSWER_SECONDS to arrive before the socket timeout, and the
+    # socket timeout is not longer than the time that is left. The last slice is short, with the lower bound.
+    assert client.server_fake.slices == [(60, 65), (55, 60), (5, 10)]
+    assert clock.now - start == 120
+    # The wait ran out on the server, so the last error is the one of LXD and not a broken connection.
+    assert exc.value.message.endswith("The last error: context deadline exceeded.")
+    assert "did not finish in 120 seconds" in exc.value.message
+
+
+def test_last_wait_after_a_pause_that_ends_at_the_deadline_gets_the_lower_bound(clock):
+    # Three resets use up the read retries (1 s and 2 s of pauses). The pause before the next wait ends at the deadline.
+    # One last attempt follows, as before. The server stalls it.
+    client = make_client([])
+    client.timeout = 4
+    server = HangingServer([ROOT, POST_ASYNC, reset(), reset(), reset()], clock, hangs=100)
+    server.deadline = clock.now + 4
+    server.hangs_after = 3
+    client.server_fake = server
+    start = clock.now
+    with pytest.raises(LXDClientError) as exc:
+        client.write("POST", "/1.0/instances", body={"name": "vm"})
+    assert "did not finish in 4 seconds" in exc.value.message
+    # Before: the last attempt got 30 s.
+    assert server.attempts == [(0, _client.MIN_ATTEMPT_SECONDS)]
+    assert clock.now - start == 4 + _client.MIN_ATTEMPT_SECONDS
+
+
+def test_last_wait_after_a_pause_that_ends_at_the_deadline_can_still_succeed(clock):
+    client = make_client([ROOT, POST_ASYNC, reset(), reset(), reset(), WAIT_SUCCESS])
+    client.timeout = 4
+    assert client.write("POST", "/1.0/instances", body={"name": "vm"}) == {"done": True}
 
 
 def test_wait_says_the_operation_can_have_finished_during_a_break(clock):

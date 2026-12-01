@@ -147,12 +147,15 @@ import time
 import typing as t
 from urllib.parse import urlsplit
 
-from ansible_collections.smcavoy.lxd.plugins.module_utils._client import SAFE_ATTEMPTS, LXDClientError, api_path
+from ansible_collections.smcavoy.lxd.plugins.module_utils._client import MIN_ATTEMPT_SECONDS, SAFE_ATTEMPTS, LXDClientError, api_path
 from ansible_collections.smcavoy.lxd.plugins.module_utils._config import to_lxd_value
 from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModule
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
+
+# The most seconds that the read of the cluster state after a join gets, for all its attempts together.
+CHECK_SECONDS = 60
 
 
 def decode_token(token: str) -> dict[str, t.Any] | None:
@@ -311,18 +314,26 @@ class ClusterModule:
 
         The cluster certificate names the first member, not this server. So this connection checks the certificate, but not the host name.
         The server can still restart its API after a join. So a connection error gets the same retries as a read of the client.
+
+        All attempts together get O(timeout) seconds, and CHECK_SECONDS at most. The socket timeout of an attempt is the
+        time that is left of that (not less than MIN_ATTEMPT_SECONDS, and not more than the whole time), and no attempt
+        starts when the time is over. So a server that accepts the connection and then stalls the TLS handshake, or
+        sends no answer, holds the read for that time once, and not once for each attempt.
         """
         if self.mod.client.unix_socket:
             # The unix socket has no certificate, so the normal client still works.
             return self.read()
+        budget = min(self.mod.client.timeout, CHECK_SECONDS)
+        deadline = time.monotonic() + budget
         for attempt in range(SAFE_ATTEMPTS):
             conn = self.cluster_connection(pem)
+            conn.timeout = min(budget, max(MIN_ATTEMPT_SECONDS, deadline - time.monotonic()))
             try:
                 conn.request("GET", "/1.0/cluster", headers=dict(self.mod.client.headers))
                 response = conn.getresponse()
                 reply = json.loads(response.read() or b"{}")
             except (OSError, ValueError, http.client.HTTPException) as exc:
-                if attempt + 1 < SAFE_ATTEMPTS and not isinstance(exc, ssl.SSLCertVerificationError):
+                if attempt + 1 < SAFE_ATTEMPTS and time.monotonic() < deadline and not isinstance(exc, ssl.SSLCertVerificationError):
                     time.sleep(attempt + 1)
                     continue
                 raise LXDClientError(f"cannot read the cluster state after the join: {exc}") from exc
@@ -343,7 +354,7 @@ class ClusterModule:
         params = self.mod.params
         if params["client_cert"]:
             context.load_cert_chain(params["client_cert"], params["client_key"])
-        return http.client.HTTPSConnection(url.hostname or "", url.port or 8443, timeout=min(self.mod.client.timeout, 60), context=context)
+        return http.client.HTTPSConnection(url.hostname or "", url.port or 8443, timeout=min(self.mod.client.timeout, CHECK_SECONDS), context=context)
 
     def absent(self) -> None:
         """Remove a member from the cluster."""

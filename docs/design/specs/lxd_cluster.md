@@ -63,6 +63,11 @@ client starts to trust two certificates on new connections, both by fingerprint:
 passed the checks of the task (`server_cert`, `server_fingerprint`, or the system CAs), and the one with the fingerprint
 of the token. Without this, a wait for the join operation that must reconnect fails the certificate check until `timeout`.
 The client trusts no other certificate. `validate_certs: false` and a unix socket are not changed.
+The wait for the join operation ends at `timeout`, as each wait of the client does: the socket timeout of a connect,
+a TLS handshake or a read of the wait is the time that is left, with a lower bound of 10 seconds for one attempt. A
+server that accepts a connection and then stalls cannot hold the wait longer. The read of the cluster state after the
+join gets `timeout` seconds, 60 at most, for all its attempts together. So a join to a server that stalls each
+connection fails after `timeout` plus that read, and not after `timeout` plus 30 seconds plus three times that read.
 The joining server must have no instances, pools, or networks that clash with the cluster.
 
 ### `absent`
