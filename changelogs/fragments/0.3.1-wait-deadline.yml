@@ -7,8 +7,3 @@ bugfixes:
     ``timeout``, or up to 10 seconds later when an attempt starts in the last seconds. The error is the same as before.
     The wait still asks LXD in slices of up to 60 seconds, and a slice now ends 5 seconds before the socket timeout of
     its request.
-  - >-
-    lxd_cluster - with ``state=joined``, a server that stalled each new connection after the join request held the
-    task much longer than ``timeout``, 334 seconds with ``timeout=120`` in a test. After the wait, each of the three
-    attempts to read the cluster state had its own 60 seconds. All attempts of that read together now get ``timeout``
-    seconds, and 60 at most. A connection that breaks at once still gets the same retries.

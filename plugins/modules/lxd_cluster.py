@@ -353,7 +353,7 @@ class ClusterModule:
             if not exc.outcome_unknown and (exc.status is not None or exc.operation is not None):
                 raise
             unknown = exc
-            self.mod.warn(f"The connection broke during the join: {exc.message}. The module checks the result.")
+            self.mod.warn(f"The connection broke during the join: {exc.message.rstrip('.')}. The module checks the result.")
         self.mod.client.close()
         try:
             # After a join that took little time, the check gets CHECK_SECONDS, as before.
