@@ -102,6 +102,13 @@ The module knows these errors of LXD 6.10.2 (`LIVE_REFUSALS` in `plugins/module_
 | `Failed starting device "<name>": ... No PCIe slots available for hotplugging` or `No unused PCIe ports available for hotplugging` | VM | The running VM has no free PCIe port for one more device. Not seen live. | `device <name>` |
 
 With `allow_restart: true`, the module then stops the instance, sends the `PUT`, and starts it again.
+The `PUT` to the stopped instance is made on a new read of the instance, with its ETag: a stop changes the ETag, and
+LXD answers 412 to the ETag of the read before the stop. The `volatile.*` keys of that `PUT` are the ones of the new
+read, because they are the records of LXD and a stop changes them (it sets `volatile.last_state.power` to `STOPPED`
+and removes `volatile.<nic>.host_name`). With `volatile.last_state.power: RUNNING`, LXD starts a stopped instance
+when its daemon starts the next time. A `PUT` without the `volatile.*` keys would delete them. A `volatile.*` key
+that the task itself changes is written as the task wants it. Each other key is written as the module planned it
+from the read before the stop.
 Without it, the module fails and names the key or the device.
 Any other error fails the task without a restart, also with `allow_restart: true`: a wrong value, or
 `Cannot allocate more CPUs than available`, fails on a stopped instance too.
@@ -112,6 +119,7 @@ The message says whether the instance runs again.
 If the `PUT` works and only the `start` fails, the change is not made, so the module takes it back: it writes the
 fields as it read them before the change, with the ETag of a new read, sends `start` again, and fails with the error
 of the first `start`. The `volatile.*` keys stay as LXD has them at that moment: a stop and a failed start change them.
+Both writes to the stopped instance are made in this one way (`stopped_config` in `_restart.py`).
 The message says which configuration the instance has and whether it runs. When the result of the `start` is not
 known (the connection broke), the module takes nothing back, because the instance can run.
 The module does not stop an ephemeral instance for a change: LXD deletes an ephemeral instance when it stops.

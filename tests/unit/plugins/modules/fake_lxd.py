@@ -86,6 +86,8 @@ class FakeLXD:
         # Instances that start only with some configurations: name -> a function that gets the instance and returns the
         # error text of the start, or None.
         self.start_checks: dict[str, t.Callable[[dict[str, t.Any]], str | None]] = {}
+        # The number of host interface names that the server gave to NICs of started instances.
+        self.veths = 0
         # Instances that do not stop without force, as a hung guest.
         self.stuck: set[str] = set()
         # Files in instances: (project, instance, path) -> {"type", "uid", "gid", "mode", "content"}.
@@ -723,10 +725,33 @@ class FakeLXD:
             del self.objects[self.key(path, project)]
             return self.done()
         inst["status"] = self.ACTIONS[action]
+        self.record_power(inst, action)
         inst.setdefault("restarts", 0)
         if action == "restart":
             inst["restarts"] += 1
         return self.done()
+
+    def record_power(self, inst: dict[str, t.Any], action: str) -> None:
+        """Keep the C(volatile.*) records of an instance that has them, as LXD 6.10.2 does at a stop and at a start (seen live).
+
+        A stop sets C(volatile.last_state.power) to V(STOPPED) and removes C(volatile.<nic>.host_name). A start sets
+        V(RUNNING) and gives each NIC a new host interface name. An instance of a test without
+        C(volatile.last_state.power) stays as the test made it.
+        """
+        config = inst.get("config") or {}
+        if "volatile.last_state.power" not in config or action not in ("start", "stop", "restart"):
+            return
+        for key in [key for key in config if key.startswith("volatile.") and key.endswith(".host_name")]:
+            del config[key]
+        if action == "stop":
+            config["volatile.last_state.power"] = "STOPPED"
+            config["volatile.last_state.ready"] = "false"
+            return
+        config["volatile.last_state.power"] = "RUNNING"
+        for name, device in sorted((inst.get("devices") or {}).items()):
+            if device.get("type") == "nic":
+                self.veths += 1
+                config[f"volatile.{name}.host_name"] = f"veth{self.veths:08x}"
 
     def instance_file(self, method: str, name: str, project: str | None, path: str, data: t.Any, headers: dict[str, str]) -> LXDResponse:
         if self.get(f"/1.0/instances/{name}", project) is None:

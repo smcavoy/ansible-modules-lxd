@@ -1,4 +1,4 @@
-# Goal: the modules come through network faults to LXD: a stall, a long break, a break past timeout, a reset during a large download.
+# Goal: the modules come through network faults to LXD: a stall, a long break, a break and a stall past timeout, a reset during a large download.
 ---
 # Copyright (c) 2026, Sean McAvoy
 # GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
@@ -99,6 +99,42 @@
           - "'did not finish in 40 seconds' in fn3_result.msg"
           - "'The command can still run in the instance' in fn3_result.msg"
           - fn3_marker is succeeded
+
+    # FN5: packets are lost from 5 s on, for longer than timeout. No answer and no reset arrives, so only the socket
+    # timeout of the client ends the read of the wait. The wait must end at timeout (40 s), and not 30 s later: the
+    # socket timeout of the read is the time that is left. The 60 s below are timeout, the lower bound of one attempt
+    # (10 s), and 10 s for the start of the module.
+    - name: "FN5: the time before the task"
+      ansible.builtin.set_fact:
+        fn5_start: "{{ now().timestamp() }}"
+    - name: "FN5: lose all packets for 80 s, 5 s into a 30 s command with timeout 40"
+      ansible.builtin.command: "{{ fault }} start {{ lxd_sandbox_ip }} {{ lxd_port }} drop 5 80"
+      changed_when: true
+    - name: "FN5: the command"
+      smcavoy.lxd.lxd_instance_exec:
+        instance: "{{ ct }}"
+        command: [sleep, "30"]
+        timeout: 40
+      register: fn5_result
+      ignore_errors: true
+    - name: "FN5: the time after the task"
+      ansible.builtin.set_fact:
+        fn5_seconds: "{{ now().timestamp() - (fn5_start | float) }}"
+    - name: "FN5: wait until the fault ends"
+      ansible.builtin.shell: "iptables -S | grep -c -- '--comment lxd-fault' || true"
+      register: fn5_rules
+      until: fn5_rules.stdout | int == 0
+      retries: 60
+      delay: 5
+      changed_when: false
+    - name: "FN5: the task failed with its own text at its timeout"
+      ansible.builtin.assert:
+        that:
+          - fn5_result is failed
+          - "'did not finish in 40 seconds' in fn5_result.msg"
+          - fn5_seconds | float >= 40
+          - fn5_seconds | float <= 60
+        fail_msg: "the task took {{ fn5_seconds }} s: {{ fn5_result.msg | default('') }}"
 
     # FN4: a reset in the middle of a large download. The read retry starts the file again, and the
     # file is complete.

@@ -1,0 +1,10 @@
+---
+bugfixes:
+  - >-
+    lxd_instance - with ``allow_restart``, the write to the stopped instance held the ``volatile.*`` keys that the module
+    had read while the instance ran. LXD keeps its own records in these keys and changes them at a stop. So between
+    the write and the start, and for good when no start worked, the stopped instance had
+    ``volatile.last_state.power: RUNNING`` and the old ``volatile.<nic>.host_name``, and it lost a key that LXD had set
+    at the stop. With that power record LXD starts the instance when the LXD daemon starts the next time. The module
+    now writes the ``volatile.*`` keys of a new read of the stopped instance, and still writes a ``volatile.*`` key that
+    the task itself changes. No task must change. lxd_instance_device did not have this defect.

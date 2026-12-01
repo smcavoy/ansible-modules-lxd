@@ -13,7 +13,8 @@ change.
 ## Layout
 
 - `plugins/module_utils/_client.py`: the one HTTP client. Read retries on a new connection, a write never twice,
-  ETag with `If-Match`, operation waits in 60 s slices until `timeout`, streamed files (`download_to`,
+  ETag with `If-Match`, operation waits in slices of up to 60 s until `timeout` (each request of a wait gets the
+  time that is left, 10 s at least), streamed files (`download_to`,
   `ChainedReader`). `LXDClientError` has `status`, `operation`, `outcome_unknown` and `detail`.
 - `plugins/module_utils/_module.py`: `LXDModule`, the base of every module. Check mode, diff, one second run after
   a 412 or an "already exists" race, client notes as warnings, `http_log` at `-vvvv`.
@@ -215,6 +216,13 @@ Found on 2026-11-28, on LXD 6.10.2.
   store is a `certificate` entity; the wrong type answers "Failed finding entity ID". A volume on a member-local
   pool of a cluster needs `target` in the URL, and LXD returns the query as `project=...&target=...`. A placement
   group needs a cluster.
+- Stop and start. A stop changes the ETag of an instance: it sets `volatile.last_state.power` to `STOPPED`, removes
+  `volatile.<nic>.host_name` and adds `volatile.last_state.ready`. A stopped instance with
+  `volatile.last_state.power: RUNNING` starts when the LXD daemon starts. So a write to an instance that the
+  module stopped takes its `volatile.*` keys from a new read (`stopped_config()` in `_restart.py`), never from the
+  read before the stop. A start that fails in its validation leaves the volatile keys as they are. A change that
+  LXD accepts on a running container and that fails every later start: `raw.lxc` with
+  `lxc.hook.pre-start = /bin/false`.
 - Buckets. Only a `cephobject` pool has buckets: LXD 6.8 removed the local buckets, MinIO and
   `core.storage_buckets_address`. A bucket has no cluster member (`location` is empty, also in a cluster), so the
   URL of a bucket in a permission never has `target`, and `storage_volume` is the only type with that field. LXD

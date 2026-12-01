@@ -36,6 +36,8 @@ class FakeConnection:
     def __init__(self, lxd):
         self.lxd = lxd
         self.answer: t.Any = None
+        # The module sets the socket timeout of each attempt.
+        self.timeout: float | None = None
 
     def request(self, method, path, headers=None):
         self.answer = self.lxd.handle(method, path, None, headers or {})
@@ -213,3 +215,111 @@ def test_join_fails_when_the_server_presents_a_third_certificate_after_the_join(
     assert "The module could not check the result" in result["msg"]
     # No request reached the server after the join request.
     assert lxd.requests[-1][:2] == ("PUT", "/1.0/cluster")
+
+
+# ----------------------------------------------------------------------
+# A server that accepts each connection and then stalls the TLS handshake (seen live with a test TLS server behind a
+# relay): with timeout 120 the task took 334 s. The wait ended 30 s after its deadline, and then each of the three
+# reads of the cluster state ran into its own 60 s.
+
+
+class Clock:
+    """A monotonic clock that a sleep and a stalled connection move forward."""
+
+    def __init__(self):
+        self.now = 5000.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class StalledConnection:
+    """The connection for the read of the cluster state, to a server that stalls the TLS handshake until the socket timeout."""
+
+    def __init__(self, clock, timeout, log):
+        self.clock = clock
+        # What cluster_connection() of the module sets for the timeout of the task.
+        self.timeout = timeout
+        self.log = log
+
+    def request(self, method, path, headers=None):
+        self.log.append(self.timeout)
+        self.clock.now += self.timeout
+        raise TimeoutError("_ssl.c:1012: The handshake operation timed out")
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def stalled(lxd, monkeypatch):
+    """After the join request, the server stalls each new connection. The fixture returns the server, with its clock."""
+    standalone(lxd, monkeypatch)
+    lxd.clock = Clock()
+    lxd.check_timeouts = []
+    lxd.wait_timeouts = []
+    fake_exchange = _client.LXDClient._exchange
+
+    def exchange(self, method, target, data, headers, timeout, sink=None, error_only=False):
+        if "/1.0/operations/" in target:
+            lxd.wait_timeouts.append(timeout)
+            lxd.clock.now += timeout
+            raise TimeoutError("_ssl.c:1012: The handshake operation timed out")
+        return fake_exchange(self, method, target, data, headers, timeout, sink=sink, error_only=error_only)
+
+    monkeypatch.setattr(_client.LXDClient, "_exchange", exchange)
+    monkeypatch.setattr(_client.time, "monotonic", lxd.clock.monotonic)
+    monkeypatch.setattr(_client.time, "sleep", lxd.clock.sleep)
+    monkeypatch.setattr(
+        lxd_cluster.ClusterModule,
+        "cluster_connection",
+        lambda self, pem: StalledConnection(lxd.clock, min(self.mod.client.timeout, 60), lxd.check_timeouts),
+    )
+    return lxd
+
+
+def test_join_keeps_to_its_timeout_when_the_server_stalls_each_connection(stalled, run):
+    start = stalled.clock.now
+    result = run(lxd_cluster, dict(ARGS, timeout=120))
+    assert result.get("failed") is True, result
+    # The error of the wait, as before, then the error of the check.
+    assert "did not finish in 120 seconds" in result["msg"]
+    assert "The module could not check the result: cannot read the cluster state after the join" in result["msg"]
+    assert "handshake operation timed out" in result["msg"]
+    # The wait: 120 s. Before: 150 s.
+    assert sum(stalled.wait_timeouts) <= 120, stalled.wait_timeouts
+    # The read of the cluster state: 60 s for all attempts together. Before: three attempts of 60 s each.
+    assert stalled.check_timeouts == [60]
+    # All together. Before: 334 s.
+    assert stalled.clock.now - start <= 120 + 60
+
+
+def test_check_after_a_join_with_a_short_timeout_gets_no_more_time_than_before(stalled, run):
+    result = run(lxd_cluster, dict(ARGS, timeout=3))
+    assert result.get("failed") is True, result
+    # The read gets the timeout of the task, as one attempt did before, and not the lower bound of the wait.
+    assert stalled.check_timeouts == [3]
+
+
+def test_check_after_a_join_still_retries_a_connection_that_breaks_at_once(server, run, monkeypatch):
+    # A server that restarts its API refuses or resets the connection at once. The retries and their pauses stay.
+    connections = []
+
+    def connection(self, pem):
+        connections.append(FakeConnection(server))
+        return connections[-1]
+
+    def api_down():
+        server.break_connection("GET", "/1.0/cluster", times=_client.SAFE_ATTEMPTS - 1)
+
+    monkeypatch.setattr(lxd_cluster.ClusterModule, "cluster_connection", connection)
+    server.break_connection("GET", "/1.0/operations/", times=1, then=restart(server, then=api_down))
+    result = run(lxd_cluster, dict(server.args, timeout=3))
+    assert result.get("failed") is not True, result
+    assert result["cluster"]["server_name"] == "n2"
+    if "url" not in server.args:
+        # Over HTTPS: three connections for the read, each with the timeout of the task.
+        assert [conn.timeout for conn in connections] == [3, 3, 3]

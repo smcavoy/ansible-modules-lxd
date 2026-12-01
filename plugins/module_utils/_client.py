@@ -45,6 +45,15 @@ SAFE_ATTEMPTS = 3
 _CONNECTION_ERRORS = (OSError, http.client.HTTPException)
 # Seconds between two waits on an operation when the connection to LXD is broken.
 WAIT_RECONNECT_SECONDS = 5
+# The longest wait slice that the client asks LXD for.
+WAIT_SLICE_SECONDS = 60
+# LXD answers a wait slice on time. Its answer gets this many seconds to arrive: the slice that the client asks for
+# ends this long before the socket timeout of the request.
+WAIT_ANSWER_SECONDS = 5
+# The shortest socket timeout of one attempt that has a deadline. A connect, a TLS handshake and a small answer get
+# at least this long, also when less time is left, so that a short timeout does not fail on a slow link. A wait can
+# end this long after its deadline, and not later.
+MIN_ATTEMPT_SECONDS = 10
 # Bytes per read or write when a file streams to or from LXD.
 CHUNK_SIZE = 1024 * 1024
 _FINGERPRINT_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -395,7 +404,7 @@ class LXDClient:
         target: str,
         data: t.Any,
         headers: dict[str, str],
-        timeout: int,
+        timeout: float,
         sink: t.IO[bytes] | None = None,
         error_only: bool = False,
     ) -> LXDResponse:
@@ -480,7 +489,7 @@ class LXDClient:
         body: t.Any = None,
         headers: dict[str, str] | None = None,
         raw: bytes | t.IO[bytes] | ChainedReader | None = None,
-        timeout: int | None = None,
+        timeout: float | None = None,
         sink: t.IO[bytes] | None = None,
         deadline: float | None = None,
     ) -> LXDResponse:
@@ -490,7 +499,8 @@ class LXDClient:
         Any other method goes only on a connection that already gave an answer, and never goes twice.
         O(raw) can be an open file or a L(ChainedReader); it is sent in chunks with its length.
         O(sink) receives the body of a successful answer in chunks (see L(_exchange)).
-        O(deadline) (a time.monotonic() value) bounds the attempts: no attempt waits past it, and no retry starts after it.
+        O(deadline) (a time.monotonic() value) bounds the attempts: the socket timeout of an attempt (the connect, the TLS
+        handshake, each read) is the time that is left, but not less than MIN_ATTEMPT_SECONDS, and no retry starts after it.
         """
         target = path
         clean_query = {k: v for k, v in (query or {}).items() if v is not None}
@@ -519,7 +529,7 @@ class LXDClient:
         for attempt in range(attempts):
             attempt_timeout = timeout or self.timeout
             if deadline is not None:
-                attempt_timeout = max(1, min(attempt_timeout, int(deadline - time.monotonic())))
+                attempt_timeout = max(MIN_ATTEMPT_SECONDS, min(attempt_timeout, deadline - time.monotonic()))
             try:
                 result = self._exchange(method, target, data, send_headers, attempt_timeout, sink=sink)
                 break
@@ -554,7 +564,7 @@ class LXDClient:
             raise LXDClientError(message, result.status)
         return result
 
-    def _head_error_text(self, path: str, query: dict[str, t.Any], target: str, headers: dict[str, str], timeout: int, status: int) -> str | None:
+    def _head_error_text(self, path: str, query: dict[str, t.Any], target: str, headers: dict[str, str], timeout: float, status: int) -> str | None:
         """Return the LXD error text of a failed HEAD, or C(None) when LXD does not give it.
 
         The answer to a HEAD has no body, so LXD 6.10.1 sends only the status code (for example 500 for the path
@@ -648,25 +658,34 @@ class LXDClient:
         return env.get("metadata")
 
     def wait_operation(self, operation: str) -> t.Any:
-        """Wait for an operation. Return its metadata. A failed operation raises L(LXDClientError)."""
+        """Wait for an operation. Return its metadata. A failed operation raises L(LXDClientError).
+
+        The wait ends at its deadline, O(timeout) seconds from now. It asks LXD in slices. The socket timeout of a slice
+        is the time that is left: a server that accepts the connection and then stalls the TLS handshake or sends no
+        answer cannot hold the wait longer. Only an attempt that starts with less than MIN_ATTEMPT_SECONDS left still
+        gets that long, so the wait can end that much after the deadline. That is also the last attempt after a broken
+        connection, when the pause before it ends at the deadline.
+        """
         op_id = operation.rstrip("/").rsplit("/", 1)[-1]
         if not op_id:
             raise LXDClientError("LXD returned an async response without an operation")
         deadline = time.monotonic() + self.timeout
         not_done = f"LXD operation {op_id} did not finish in {self.timeout} seconds."
         still_running = f"{not_done} It can still run on the server. Set a larger timeout, or run the task again when the operation is done."
-        # LXD answers a wait slice on time. Allow it this much more for the answer to arrive.
-        grace = 30
         broke = False
         while True:
-            remaining = max(1, int(deadline - time.monotonic()))
+            left = deadline - time.monotonic()
+            # The socket timeout is the time that is left. The slice of LXD ends WAIT_ANSWER_SECONDS before it, so that
+            # the answer to a slice that ran out arrives as an answer and not as a read timeout.
+            attempt_timeout = max(MIN_ATTEMPT_SECONDS, min(WAIT_SLICE_SECONDS + WAIT_ANSWER_SECONDS, left))
+            wait_slice = max(1, int(min(WAIT_SLICE_SECONDS, left, attempt_timeout - WAIT_ANSWER_SECONDS)))
             try:
                 resp = self.request(
                     "GET",
                     api_path("operations", op_id, "wait"),
-                    query={"timeout": min(remaining, 60)},
-                    timeout=min(remaining, 60) + grace,
-                    deadline=deadline + grace,
+                    query={"timeout": wait_slice},
+                    timeout=attempt_timeout,
+                    deadline=deadline,
                 )
             except LXDNotFoundError as exc:
                 if broke:
@@ -692,6 +711,7 @@ class LXDClient:
                     last = f"The last error: {exc.message.rstrip('.')}."
                     raise LXDClientError(f"{still_running} {last}", operation=op_id, outcome_unknown=True, detail=f"{not_done} {last}") from exc
                 if exc.status is None or stopping:
+                    # When this pause ends at the deadline, one last attempt follows, with the shortest socket timeout.
                     time.sleep(min(WAIT_RECONNECT_SECONDS, max(0.0, deadline - time.monotonic())))
                 continue
             meta = resp.envelope.get("metadata") or {}
