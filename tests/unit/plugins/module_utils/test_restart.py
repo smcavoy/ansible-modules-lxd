@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from ansible_collections.smcavoy.lxd.plugins.module_utils._client import LXDClientError
-from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import live_refusal, write_stopped
+from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import live_refusal, stopped_config, write_stopped
 
 # The errors of LXD 6.10.2, as a client gets them. "live" marks an error that a test server answered; the other
 # errors are from the LXD source (lxd/instance/drivers), and need hardware or a setup that the test server lacks.
@@ -141,3 +141,35 @@ def test_write_stopped_takes_nothing_back_when_the_result_of_the_start_is_not_kn
     # The instance can run with the new configuration, so a write of the old one is not safe.
     assert calls == ["write", "start"]
     assert "did not take the change back: the instance has the new configuration" in caught.value.message
+
+
+# The config of a write to the stopped instance: the volatile.* keys of the moment, and the other keys of the task.
+
+RUNNING = {"user.a": "1", "volatile.eth0.host_name": "veth1", "volatile.eth0.hwaddr": "00:16:3e:00:00:aa", "volatile.last_state.power": "RUNNING"}
+STOPPED = {"user.a": "1", "volatile.eth0.hwaddr": "00:16:3e:00:00:aa", "volatile.last_state.power": "STOPPED", "volatile.last_state.ready": "false"}
+
+
+def test_stopped_config_takes_the_volatile_keys_of_the_moment():
+    wanted = dict(RUNNING, **{"user.a": "2", "limits.cpu": "2"})
+    assert stopped_config(STOPPED, wanted, RUNNING) == dict(STOPPED, **{"user.a": "2", "limits.cpu": "2"})
+
+
+def test_stopped_config_removes_a_key_that_the_task_removes():
+    wanted = {key: value for key, value in RUNNING.items() if key != "user.a"}
+    assert stopped_config(STOPPED, wanted, RUNNING) == {key: value for key, value in STOPPED.items() if key != "user.a"}
+
+
+def test_stopped_config_keeps_a_volatile_change_of_the_task_and_its_way_back():
+    new = dict(RUNNING, **{"volatile.eth0.hwaddr": "00:16:3e:00:00:bb", "volatile.apply_template": "copy"})
+    changed = stopped_config(STOPPED, new, RUNNING)
+    assert changed == dict(STOPPED, **{"volatile.eth0.hwaddr": "00:16:3e:00:00:bb", "volatile.apply_template": "copy"})
+    # The way back: the old value of the changed key, no added key, and the other volatile.* keys of the moment.
+    assert stopped_config(changed, RUNNING, new) == STOPPED
+    # A volatile.* key that the task removes goes away.
+    without = {key: value for key, value in RUNNING.items() if key != "volatile.eth0.hwaddr"}
+    assert "volatile.eth0.hwaddr" not in stopped_config(STOPPED, without, RUNNING)
+
+
+def test_stopped_config_takes_missing_configs_as_empty():
+    assert stopped_config(None, None, None) == {}
+    assert stopped_config(None, {"user.a": "1"}, None) == {"user.a": "1"}

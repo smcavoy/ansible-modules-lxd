@@ -456,6 +456,58 @@
           - "'ipv' in in19_server.json.metadata.devices"
           - "'user.in19' not in in19_server.json.metadata.config"
 
+    # No start works: a start hook that fails stops each start, and LXD accepts the hook on the running container.
+    # The module takes the change back, and the container stays stopped with its old devices and with the records of a
+    # stopped instance (with volatile.last_state.power RUNNING, LXD starts a stopped instance when its daemon starts).
+    # LXD writes that key itself when a start fails in the hook. So this case does not fail when the module writes the
+    # records of the running instance after the stop; the unit tests of the restart find that.
+    - name: "IN20: a start hook that fails, on the running container"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ inst }}"
+        config:
+          raw.lxc: "lxc.hook.pre-start = /bin/false"
+      register: in20_hook
+    - name: "IN20: a change that needs a restart, when no start works"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ inst }}"
+        devices:
+          clash:
+            type: nic
+            nictype: ipvlan
+            parent: lxdbr0
+        allow_restart: true
+      register: in20_result
+      ignore_errors: true
+    - name: "IN20: read the server"
+      ansible.builtin.uri:
+        url: "{{ inst_url }}"
+      register: in20_server
+      retries: 3
+      delay: 2
+      until: in20_server is not failed
+    - name: "IN20: the container is stopped with its old devices, and its records say that it is stopped"
+      ansible.builtin.assert:
+        that:
+          - in20_hook is changed
+          - in20_result is failed
+          - "'took the change back, but the instance did not start again: the instance does not run' in in20_result.msg"
+          - in20_server.json.metadata.status == 'Stopped'
+          - "'clash' not in in20_server.json.metadata.devices"
+          - in20_server.json.metadata.config['volatile.last_state.power'] == 'STOPPED'
+    - name: "IN20: remove the hook and start the container"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ inst }}"
+        config:
+          raw.lxc: ""
+        state: started
+      register: in20_back
+    - name: "IN20: the container runs again"
+      ansible.builtin.assert:
+        that:
+          - in20_back is changed
+          - in20_back.instance.status == 'Running'
+          - "'raw.lxc' not in in20_back.instance.config"
+
     - name: "C10: check mode predicts a delete"
       smcavoy.lxd.lxd_instance:
         name: "{{ inst }}"

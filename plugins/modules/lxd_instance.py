@@ -281,7 +281,7 @@ from ansible_collections.smcavoy.lxd.plugins.module_utils._resource import (
     plan_common,
     warn_create_only,
 )
-from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import ephemeral_refusal, live_refusal, restart_hint, write_stopped
+from ansible_collections.smcavoy.lxd.plugins.module_utils._restart import ephemeral_refusal, live_refusal, restart_hint, stopped_config, write_stopped
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
@@ -461,31 +461,28 @@ class InstanceModule:
             if current.get("ephemeral"):
                 self.mod.fail(f"LXD cannot apply {key} while the instance runs. {ephemeral_refusal(self.name)}")
             self.set_state("stop", force=params["force"])
-            write_stopped(self.name, lambda: self.write_fresh(body), lambda: self.write_back(current), lambda: self.set_state("start"))
+            old = {key: current.get(key) for key in body}
+            write_stopped(self.name, lambda: self.write_fresh(body, old), lambda: self.write_fresh(old, body), lambda: self.set_state("start"))
             self.restarted = True
         instance, _etag = self.read()
         return instance or plan.new, True
 
-    def write_fresh(self, body: dict[str, t.Any]) -> None:
-        """Send the update with the ETag of a new read."""
-        _fresh, etag = self.read()
-        self.mod.client.write("PUT", self.path, query=self.mod.query(), body=body, etag=etag)
+    def write_fresh(self, fields: dict[str, t.Any], other: dict[str, t.Any]) -> None:
+        """Write O(fields) to the instance that the module stopped, on a new read of the instance and with its ETag.
 
-    def write_back(self, old: dict[str, t.Any]) -> None:
-        """Take a change back: write the fields of the instance as they were in O(old), with the ETag of a new read.
-
-        The C(volatile.*) keys are the records of LXD itself, and a stop or a failed start changes them. They stay as they are now.
+        O(other) holds the fields on the other side of the change (see L(stopped_config)): the read before the stop
+        for the write of the change, and the changed fields for the way back. The C(volatile.*) keys are the records
+        of LXD itself, and a stop or a failed start changes them. They stay as LXD has them now, but for the ones that
+        the task changes.
         """
         fresh, etag = self.read()
-        config = {key: value for key, value in ((fresh or {}).get("config") or {}).items() if key.startswith("volatile.")}
-        config.update({key: value for key, value in (old.get("config") or {}).items() if not key.startswith("volatile.")})
         body = {
-            "architecture": old.get("architecture"),
-            "config": config,
-            "devices": old.get("devices") or {},
-            "profiles": old.get("profiles") or [],
-            "ephemeral": bool(old.get("ephemeral")),
-            "description": old.get("description") or "",
+            "architecture": fields.get("architecture"),
+            "config": stopped_config((fresh or {}).get("config"), fields.get("config"), other.get("config")),
+            "devices": fields.get("devices") or {},
+            "profiles": fields.get("profiles") or [],
+            "ephemeral": bool(fields.get("ephemeral")),
+            "description": fields.get("description") or "",
         }
         self.mod.client.write("PUT", self.path, query=self.mod.query(), body=body, etag=etag)
 

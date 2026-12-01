@@ -87,8 +87,6 @@ def test_failed_write_and_failed_start_say_that_the_instance_does_not_run(web, r
 
 def start_only_with_the_old_configuration(inst: dict[str, t.Any]) -> str | None:
     """Refuse the start with the change of INSTANCE_ARGS or DEVICE_ARGS, as LXD does for a device whose parent is gone."""
-    # A stop and a failed start change the records of LXD.
-    inst["config"]["volatile.last_state.power"] = "STOPPED"
     if inst["config"].get("migration.stateful") or "data" in inst["devices"]:
         return START_ERROR
     return None
@@ -103,7 +101,8 @@ def test_failed_start_after_the_write_takes_the_change_back(web, run, module, ar
     # Before: the instance stayed stopped with the new configuration, and the module sent one start.
     assert actions(web) == ["stop", "start", "start"]
     assert web.get(PATH)["status"] == "Running"
-    assert web.get(PATH)["config"] == {"user.keep": "1", "volatile.last_state.power": "STOPPED"}
+    # The instance runs again, so the record of LXD says RUNNING. The fake keeps this record as LXD does.
+    assert web.get(PATH)["config"] == {"user.keep": "1", "volatile.last_state.power": "RUNNING", "volatile.last_state.ready": "false"}
     assert web.get(PATH)["devices"] == {}
     assert result["msg"] == (
         f"{START_ERROR}. The module stopped instance web and wrote the change, but the start failed. "
@@ -153,6 +152,84 @@ def test_failed_start_before_and_after_the_rollback_says_that_the_instance_does_
     assert result["msg"].startswith(START_ERROR)
     assert "took the change back, but the instance did not start again: the instance does not run, and it has its old configuration" in result["msg"]
     assert result["msg"].endswith(f"The second start failed: {START_ERROR}")
+
+
+# The records of LXD (volatile.*) in the write after the stop. Seen live on LXD 6.10.2: a stop sets
+# volatile.last_state.power to STOPPED and removes volatile.eth0.host_name, the ETag of the read before the stop no
+# longer matches, and a stopped instance with volatile.last_state.power RUNNING starts when the LXD daemon starts.
+
+RECORDS = {
+    "user.keep": "1",
+    "volatile.eth0.host_name": "veth5cf72308",
+    "volatile.eth0.hwaddr": "00:16:3e:2e:e8:b8",
+    "volatile.last_state.power": "RUNNING",
+}
+STOPPED_RECORDS = {"volatile.eth0.hwaddr": "00:16:3e:2e:e8:b8", "volatile.last_state.power": "STOPPED", "volatile.last_state.ready": "false"}
+
+
+@pytest.fixture
+def recorded(web):
+    """The instance web with the records of a running instance and a NIC."""
+    web.get(PATH)["config"] = dict(RECORDS)
+    web.get(PATH)["devices"] = {"eth0": {"type": "nic", "network": "lxdbr0"}}
+    return web
+
+
+def puts_while_stopped(lxd) -> list[dict[str, t.Any]]:
+    """Return the bodies of the writes to the instance that came after the first stop."""
+    writes = [(target.split("?")[0], body) for method, target, body in lxd.writes() if method == "PUT"]
+    first_stop = writes.index((STATE, next(body for target, body in writes if target == STATE and body["action"] == "stop")))
+    return [body for target, body in writes[first_stop + 1 :] if target == PATH]
+
+
+def volatile(config: dict[str, str]) -> dict[str, str]:
+    return {key: value for key, value in config.items() if key.startswith("volatile.")}
+
+
+@pytest.mark.parametrize(("module", "args"), CASES)
+def test_write_after_the_stop_holds_the_records_of_the_stopped_instance(recorded, run, module, args):
+    result = run(module, args)
+    assert result.get("failed") is not True, result
+    assert result["restarted"] is True
+    bodies = puts_while_stopped(recorded)
+    assert len(bodies) == 1
+    # Before: lxd_instance sent the records that it read from the running instance (RUNNING and the host interface name).
+    assert volatile(bodies[0]["config"]) == STOPPED_RECORDS
+    assert bodies[0]["config"]["user.keep"] == "1"
+    # The start then makes the records of the running instance, with a new host interface name.
+    after = recorded.get(PATH)["config"]
+    assert after["volatile.last_state.power"] == "RUNNING"
+    assert after["volatile.eth0.host_name"] != RECORDS["volatile.eth0.host_name"]
+
+
+@pytest.mark.parametrize(("module", "args"), CASES)
+def test_instance_that_stays_stopped_keeps_the_records_of_a_stopped_instance(recorded, run, module, args):
+    # No start works, so the instance stays stopped after the write and after the rollback.
+    recorded.start_errors["web"] = START_ERROR
+    result = run(module, args)
+    assert result.get("failed") is True, result
+    assert actions(recorded) == ["stop", "start", "start"]
+    assert recorded.get(PATH)["status"] == "Stopped"
+    # Before: lxd_instance left volatile.last_state.power RUNNING and the old volatile.eth0.host_name on the stopped
+    # instance, and with that record LXD starts the instance when its daemon starts the next time.
+    assert recorded.get(PATH)["config"] == dict(STOPPED_RECORDS, **{"user.keep": "1"})
+    for body in puts_while_stopped(recorded):
+        assert volatile(body["config"]) == STOPPED_RECORDS
+
+
+def test_volatile_key_of_the_task_is_written_and_taken_back(recorded, run):
+    # A task can set a volatile.* key, for example the MAC address of a NIC. It is a part of the change.
+    recorded.start_checks["web"] = start_only_with_the_old_configuration
+    args = dict(INSTANCE_ARGS, config={"migration.stateful": "true", "volatile.eth0.hwaddr": "00:16:3e:00:00:01"})
+    result = run(lxd_instance, args)
+    assert result.get("failed") is True, result
+    change, rollback = puts_while_stopped(recorded)
+    assert volatile(change["config"]) == dict(STOPPED_RECORDS, **{"volatile.eth0.hwaddr": "00:16:3e:00:00:01"})
+    assert change["config"]["migration.stateful"] == "true"
+    assert volatile(rollback["config"]) == STOPPED_RECORDS
+    assert "migration.stateful" not in rollback["config"]
+    assert recorded.get(PATH)["status"] == "Running"
+    assert recorded.get(PATH)["config"]["volatile.eth0.hwaddr"] == RECORDS["volatile.eth0.hwaddr"]
 
 
 @pytest.mark.parametrize(("module", "args"), CASES)

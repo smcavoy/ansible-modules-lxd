@@ -15,8 +15,10 @@ import typing as t
 from ansible_collections.smcavoy.lxd.plugins.module_utils._client import LXDClientError
 
 if t.TYPE_CHECKING:  # pragma: no cover
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
+
+VOLATILE = "volatile."
 
 # The errors of LXD 6.10.2 for a change that it cannot apply while the instance runs, and that it applies to the
 # stopped instance. Each pattern is the wording of one place in the LXD source, with the key or the device that
@@ -76,6 +78,31 @@ def restart_hint(what: str, message: str) -> str:
 def ephemeral_refusal(name: str) -> str:
     """Return the message for a restart that an ephemeral instance cannot have: LXD deletes it when it stops."""
     return f"Instance {name} is ephemeral: LXD deletes it when it stops, so the module does not restart it for this change."
+
+
+def stopped_config(now: Mapping[str, str] | None, wanted: Mapping[str, str] | None, other: Mapping[str, str] | None) -> dict[str, str]:
+    """Return the config for a write to an instance that the module stopped for a change.
+
+    The C(volatile.*) keys are the records of LXD itself, and a stop changes them: LXD 6.10.2 sets
+    C(volatile.last_state.power) to V(STOPPED) and removes C(volatile.<nic>.host_name). So they come from O(now), the
+    config that LXD has at this moment, and not from a read before the stop. With C(volatile.last_state.power) of the
+    running instance, LXD starts the stopped instance when the daemon starts the next time. A PUT without the
+    C(volatile.*) keys deletes them, so the write must hold them.
+
+    Each other key comes from O(wanted). O(other) is the config on the other side of the change: the read before the
+    stop for the write of the change, and the changed config for the way back. A C(volatile.*) key that differs
+    between O(wanted) and O(other) is a part of the change that the task makes, so it comes from O(wanted) too.
+    """
+    wanted, other = wanted or {}, other or {}
+    config = {key: value for key, value in (now or {}).items() if key.startswith(VOLATILE)}
+    config.update({key: value for key, value in wanted.items() if not key.startswith(VOLATILE)})
+    for key in sorted(set(wanted) | set(other)):
+        if key.startswith(VOLATILE) and wanted.get(key) != other.get(key):
+            if key in wanted:
+                config[key] = wanted[key]
+            else:
+                config.pop(key, None)
+    return config
 
 
 def write_stopped(name: str, write: Callable[[], t.Any], undo: Callable[[], t.Any], start: Callable[[], t.Any]) -> None:
