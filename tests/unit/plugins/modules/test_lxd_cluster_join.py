@@ -14,6 +14,8 @@ from __future__ import annotations
 import base64
 import json
 import ssl
+import threading
+import time
 import types
 import typing as t
 
@@ -264,8 +266,9 @@ def stalled(lxd, monkeypatch):
     fake_exchange = _client.LXDClient._exchange
 
     def exchange(self, method, target, data, headers, timeout, sink=None, error_only=False):
-        if "/1.0/operations/" in target:
-            lxd.wait_timeouts.append(timeout)
+        if any(sent[0] == "PUT" and sent[1] == "/1.0/cluster" for sent in lxd.writes()):
+            # The wait for the operation, and over a unix socket also the read of the cluster state after it.
+            (lxd.wait_timeouts if "/1.0/operations/" in target else lxd.check_timeouts).append(timeout)
             lxd.clock.now += timeout
             raise TimeoutError("_ssl.c:1012: The handshake operation timed out")
         return fake_exchange(self, method, target, data, headers, timeout, sink=sink, error_only=error_only)
@@ -289,19 +292,85 @@ def test_join_keeps_to_its_timeout_when_the_server_stalls_each_connection(stalle
     assert "did not finish in 120 seconds" in result["msg"]
     assert "The module could not check the result: cannot read the cluster state after the join" in result["msg"]
     assert "handshake operation timed out" in result["msg"]
-    # The wait: 120 s. Before: 150 s.
+    # The wait: 120 s. Before the first fix: 150 s.
     assert sum(stalled.wait_timeouts) <= 120, stalled.wait_timeouts
-    # The read of the cluster state: 60 s for all attempts together. Before: three attempts of 60 s each.
-    assert stalled.check_timeouts == [60]
-    # All together. Before: 334 s.
-    assert stalled.clock.now - start <= 120 + 60
+    # The read of the cluster state: one attempt of 10 s after the deadline of the join. Before the first fix: three
+    # attempts of 60 s each. Before the second fix: one attempt of 60 s.
+    assert stalled.check_timeouts == [_client.MIN_ATTEMPT_SECONDS]
+    # The join as a whole ends 10 s after its timeout. Before the first fix: 334 s. Before the second fix: 180 s.
+    assert stalled.clock.now - start <= 120 + _client.MIN_ATTEMPT_SECONDS
 
 
-def test_check_after_a_join_with_a_short_timeout_gets_no_more_time_than_before(stalled, run):
+def test_join_with_a_short_timeout_keeps_to_it_when_the_server_stalls(stalled, run):
+    start = stalled.clock.now
     result = run(lxd_cluster, dict(ARGS, timeout=3))
     assert result.get("failed") is True, result
-    # The read gets the timeout of the task, as one attempt did before, and not the lower bound of the wait.
-    assert stalled.check_timeouts == [3]
+    assert "did not finish in 3 seconds" in result["msg"]
+    # The wait ends at the deadline of the join: the lower bound of one attempt belongs to the check. Before: 10 s.
+    assert sum(stalled.wait_timeouts) <= 3, stalled.wait_timeouts
+    assert stalled.check_timeouts == [_client.MIN_ATTEMPT_SECONDS]
+    assert stalled.clock.now - start <= 3 + _client.MIN_ATTEMPT_SECONDS
+
+
+def test_join_over_a_unix_socket_keeps_to_its_timeout_when_the_server_stalls(stalled, run):
+    start = stalled.clock.now
+    result = run(lxd_cluster, dict(ARGS, timeout=120, url="unix:/run/lxd-test.socket"))
+    assert result.get("failed") is True, result
+    assert "did not finish in 120 seconds" in result["msg"]
+    assert "The module could not check the result: Cannot reach LXD" in result["msg"]
+    # Over a unix socket the client reads the cluster state. Before: a request of its own, with three attempts of 120 s.
+    assert stalled.check_timeouts == [_client.MIN_ATTEMPT_SECONDS]
+    assert stalled.clock.now - start <= 120 + _client.MIN_ATTEMPT_SECONDS
+
+
+class TimedConnection(FakeConnection):
+    """The connection for the read of the cluster state. It records its socket timeout."""
+
+    def __init__(self, lxd):
+        super().__init__(lxd)
+        self.log = lxd.check_timeouts
+
+    def request(self, method, path, headers=None):
+        self.log.append(self.timeout)
+        super().request(method, path, headers)
+
+
+@pytest.fixture
+def slow_join(lxd, monkeypatch):
+    """The answer to the wait for the join comes after O(lxd.join_seconds). The fixture returns the server, with its clock."""
+    standalone(lxd, monkeypatch)
+    lxd.clock = Clock()
+    lxd.check_timeouts = []
+    lxd.join_seconds = 0
+    fake_exchange = _client.LXDClient._exchange
+
+    def exchange(self, method, target, data, headers, timeout, sink=None, error_only=False):
+        if "/1.0/operations/" in target:
+            assert lxd.join_seconds < timeout
+            lxd.clock.now += lxd.join_seconds
+        return fake_exchange(self, method, target, data, headers, timeout, sink=sink, error_only=error_only)
+
+    monkeypatch.setattr(_client.LXDClient, "_exchange", exchange)
+    monkeypatch.setattr(_client.time, "monotonic", lxd.clock.monotonic)
+    monkeypatch.setattr(_client.time, "sleep", lxd.clock.sleep)
+    monkeypatch.setattr(lxd_cluster.ClusterModule, "cluster_connection", lambda self, pem: TimedConnection(lxd))
+    return lxd
+
+
+def test_check_after_a_quick_join_gets_the_same_time_as_before(slow_join, run):
+    slow_join.join_seconds = 20
+    result = run(lxd_cluster, dict(ARGS, timeout=600))
+    assert result["changed"] is True, result
+    assert slow_join.check_timeouts == [lxd_cluster.CHECK_SECONDS]
+
+
+def test_check_after_a_join_that_ends_near_the_timeout_gets_the_rest_and_ten_seconds(slow_join, run):
+    slow_join.join_seconds = 55
+    result = run(lxd_cluster, dict(ARGS, timeout=60))
+    assert result["changed"] is True, result
+    assert not result.get("warnings")
+    # 5 s are left of the join, and the check may end 10 s after the deadline. Before: 60 s, so 115 s for the join.
+    assert slow_join.check_timeouts == [5 + _client.MIN_ATTEMPT_SECONDS]
 
 
 def test_check_after_a_join_still_retries_a_connection_that_breaks_at_once(server, run, monkeypatch):
@@ -321,5 +390,96 @@ def test_check_after_a_join_still_retries_a_connection_that_breaks_at_once(serve
     assert result.get("failed") is not True, result
     assert result["cluster"]["server_name"] == "n2"
     if "url" not in server.args:
-        # Over HTTPS: three connections for the read, each with the timeout of the task.
-        assert [conn.timeout for conn in connections] == [3, 3, 3]
+        # Over HTTPS: three connections for the read. Each gets the time that is left of the join and 10 s more.
+        assert len(connections) == 3
+        timeouts = [conn.timeout or 0 for conn in connections]
+        assert all(3 < timeout <= 3 + _client.MIN_ATTEMPT_SECONDS for timeout in timeouts), timeouts
+
+
+# ----------------------------------------------------------------------
+# The read of the cluster certificate from the addresses of the join token. Before, the module asked one address
+# after the other, and each had its own time (the timeout of the task, 30 s at most). A token with two addresses that
+# stall and a third that answers took 60 s before the join started, and a token whose three addresses stall took 90 s.
+# All addresses now share one deadline, and an address does not wait for the one before it.
+
+STALLS_1, STALLS_2, REFUSES, ANSWERS = "192.0.2.11:8443", "192.0.2.12:8443", "192.0.2.13:8443", "192.0.2.21:8443"
+
+
+def token_for(addresses: list[str]) -> str:
+    return base64.b64encode(json.dumps({"server_name": "n2", "fingerprint": CLUSTER_FINGERPRINT, "addresses": addresses, "secret": "s"}).encode()).decode()
+
+
+@pytest.fixture
+def members(lxd, monkeypatch):
+    """A server that can join. The addresses of the token stall, refuse or answer. O(lxd.asked) lists (address, timeout)."""
+    standalone(lxd, monkeypatch)
+    lxd.asked = []
+    never = threading.Event()
+
+    def fetch(address, fingerprint, timeout):
+        lxd.asked.append((address, timeout))
+        if address in (STALLS_1, STALLS_2):
+            # No answer until the socket timeout. The real one, because the addresses do not wait for each other.
+            never.wait(timeout)
+            return None
+        return "PEM" if address == ANSWERS else None
+
+    monkeypatch.setattr(lxd_cluster, "fetch_certificate", fetch)
+    return lxd
+
+
+def join(run, addresses: list[str], timeout: int) -> tuple[dict[str, t.Any], float]:
+    """Run the join with a token of O(addresses). Return the result and the seconds that it took."""
+    start = time.perf_counter()
+    result = run(lxd_cluster, dict(ARGS, cluster_token=token_for(addresses), timeout=timeout))
+    return result, time.perf_counter() - start
+
+
+def joined_through(lxd) -> str:
+    """Return the cluster address of the join request."""
+    return [sent[2]["cluster_address"] for sent in lxd.writes() if sent[1] == "/1.0/cluster"][0]
+
+
+def test_an_address_that_answers_wins_when_the_addresses_before_it_stall(members, run):
+    result, seconds = join(run, [STALLS_1, STALLS_2, ANSWERS], timeout=2)
+    assert result.get("failed") is not True, result
+    assert result["changed"] is True
+    assert joined_through(members) == ANSWERS
+    # Before: 2 s for each address that stalls, so 4 s. Now the third address starts after two thirds of a second.
+    assert seconds < 2, seconds
+
+
+def test_the_addresses_share_one_deadline_when_all_stall(members, run):
+    result, seconds = join(run, [STALLS_1, STALLS_2, STALLS_1], timeout=1)
+    assert result.get("failed") is True, result
+    assert result["msg"] == "no address in cluster_token answers with the certificate of the token"
+    # Before: 1 s for each address, so 3 s.
+    assert 1 <= seconds < 2, seconds
+    # No address gets more than the time that is left.
+    assert [address for address, _timeout in members.asked] == [STALLS_1, STALLS_2, STALLS_1]
+    assert all(0 < timeout <= 1 for _address, timeout in members.asked), members.asked
+    assert members.writes() == []
+
+
+def test_the_first_address_is_used_alone_when_it_answers(members, run):
+    result, _seconds = join(run, [ANSWERS, STALLS_1, STALLS_2], timeout=30)
+    assert result["changed"] is True, result
+    assert joined_through(members) == ANSWERS
+    # As before: no connection to another member.
+    assert [address for address, _timeout in members.asked] == [ANSWERS]
+    assert 29 < members.asked[0][1] <= 30
+
+
+def test_the_next_address_is_asked_at_once_when_the_one_before_it_fails(members, run):
+    result, seconds = join(run, [REFUSES, REFUSES, ANSWERS], timeout=30)
+    assert result["changed"] is True, result
+    assert joined_through(members) == ANSWERS
+    assert [address for address, _timeout in members.asked] == [REFUSES, REFUSES, ANSWERS]
+    assert seconds < 1, seconds
+
+
+def test_join_fails_at_once_when_every_address_fails(members, run):
+    result, seconds = join(run, [REFUSES, REFUSES], timeout=30)
+    assert result.get("failed") is True, result
+    assert result["msg"] == "no address in cluster_token answers with the certificate of the token"
+    assert seconds < 1, seconds

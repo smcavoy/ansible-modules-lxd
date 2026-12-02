@@ -141,8 +141,10 @@ import binascii
 import hashlib
 import http.client
 import json
+import queue
 import socket
 import ssl
+import threading
 import time
 import typing as t
 from urllib.parse import urlsplit
@@ -154,8 +156,14 @@ from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModu
 if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
 
-# The most seconds that the read of the cluster state after a join gets, for all its attempts together.
+# The most seconds that the read of the cluster state after a join gets, for all its attempts together. It gets less
+# when the join step has less time left, see ClusterModule.joined().
 CHECK_SECONDS = 60
+# The most seconds that the read of the cluster certificate from the addresses of a join token gets, for all
+# addresses together.
+FETCH_SECONDS = 30
+# The seconds that an address of a join token has alone, before the module also asks the next one.
+FETCH_NEXT_SECONDS = 1.0
 
 
 def decode_token(token: str) -> dict[str, t.Any] | None:
@@ -170,8 +178,12 @@ def decode_token(token: str) -> dict[str, t.Any] | None:
     return data
 
 
-def fetch_certificate(address: str, fingerprint: str, timeout: int) -> str | None:
-    """Return the PEM certificate at an address when its SHA-256 fingerprint matches, else None."""
+def fetch_certificate(address: str, fingerprint: str, timeout: float) -> str | None:
+    """Return the PEM certificate at an address when its SHA-256 fingerprint matches, else None.
+
+    The connect and the TLS handshake together get O(timeout) seconds.
+    """
+    end = time.monotonic() + timeout
     try:
         parts = urlsplit("//" + address)
         host, port = parts.hostname or "", parts.port or 8443
@@ -183,6 +195,7 @@ def fetch_certificate(address: str, fingerprint: str, timeout: int) -> str | Non
     context.verify_mode = ssl.CERT_NONE
     try:
         with socket.create_connection((host, port), timeout=timeout) as raw:
+            raw.settimeout(max(0.001, end - time.monotonic()))
             with context.wrap_socket(raw, server_hostname=host) as tls:
                 der = tls.getpeercert(binary_form=True)
     except (OSError, ValueError):
@@ -190,6 +203,51 @@ def fetch_certificate(address: str, fingerprint: str, timeout: int) -> str | Non
     if not der or hashlib.sha256(der).hexdigest() != fingerprint.lower():
         return None
     return ssl.DER_cert_to_PEM_cert(der)
+
+
+def find_certificate(addresses: list[str], fingerprint: str, seconds: float) -> tuple[str, str | None]:
+    """Return the first of O(addresses) that presents the certificate with O(fingerprint), and that certificate as PEM.
+
+    Return an empty address and None when no address does so in O(seconds). That is one deadline for all addresses.
+
+    LXD lists the members of the cluster that are online in a join token, in the order of its database, so each
+    address leads to the same cluster and presents the same certificate, and any one that answers will do. The
+    module asks them in that order, as C(lxd init) does, but it does not wait for one address before it asks the
+    next: each address starts FETCH_NEXT_SECONDS after the one before it (sooner when O(seconds) is short, so that
+    all start in the first half of the time), or at once when all earlier ones failed. Each has the time that is
+    left until the deadline. So a member that answers gets the join although an earlier address stalls, and a
+    healthy first address, which answers well inside a second, is used as before with no other connection.
+    """
+    started = time.monotonic()
+    deadline = started + seconds
+    step = min(FETCH_NEXT_SECONDS, seconds / (2 * max(1, len(addresses))))
+    answers: queue.Queue[tuple[int, str | None]] = queue.Queue()
+
+    def fetch(index: int) -> None:
+        answers.put((index, fetch_certificate(addresses[index], fingerprint, max(0.001, deadline - time.monotonic()))))
+
+    asked = 0
+    open_count = 0
+    while True:
+        now = time.monotonic()
+        if now >= deadline:
+            # A thread that still waits ends with its socket timeout, at the same deadline.
+            return "", None
+        if asked < len(addresses) and (open_count == 0 or now >= started + asked * step):
+            threading.Thread(target=fetch, args=(asked,), daemon=True).start()
+            asked += 1
+            open_count += 1
+            continue
+        if open_count == 0:
+            return "", None
+        until = deadline if asked >= len(addresses) else min(deadline, started + asked * step)
+        try:
+            index, pem = answers.get(timeout=max(0.0, until - now))
+        except queue.Empty:
+            continue
+        open_count -= 1
+        if pem:
+            return addresses[index], pem
 
 
 def join_member_config(items: list[dict[str, t.Any]] | None) -> list[dict[str, str]]:
@@ -262,12 +320,8 @@ class ClusterModule:
         if self.mod.check_mode:
             # Check mode sends no request, so it does not read the certificate from the token addresses either.
             self.mod.exit(True, before=before, after=after, cluster=dict(current, **after))
-        address, pem = "", None
-        for candidate in token["addresses"]:
-            pem = fetch_certificate(str(candidate), str(token["fingerprint"]), min(self.mod.client.timeout, 30))
-            if pem:
-                address = str(candidate)
-                break
+        addresses = [str(candidate) for candidate in token["addresses"]]
+        address, pem = find_certificate(addresses, str(token["fingerprint"]), min(self.mod.client.timeout, FETCH_SECONDS))
         if not pem:
             self.mod.fail("no address in cluster_token answers with the certificate of the token")
         body = {
@@ -284,8 +338,14 @@ class ClusterModule:
         # connections, and they must trust that certificate too, or a task with server_cert or server_fingerprint waits
         # until its timeout. The fingerprint is the one of the token, and fetch_certificate() compared it above.
         self.mod.client.also_trust(str(token["fingerprint"]))
+        # The join is one step with one deadline: the request, the wait for its operation, and the check after it.
+        # The request and the wait end at the deadline (floor 0). The one attempt that the time rule of the client
+        # allows after a deadline, of MIN_ATTEMPT_SECONDS, belongs to the check. So the wait keeps the whole timeout,
+        # the check always has time for a connect, a TLS handshake and a small answer, and the step ends at most
+        # MIN_ATTEMPT_SECONDS after its deadline.
+        deadline = time.monotonic() + self.mod.client.timeout
         try:
-            self.mod.client.write("PUT", "/1.0/cluster", body=body)
+            self.mod.client.write("PUT", "/1.0/cluster", body=body, deadline=deadline, floor=0)
         except LXDClientError as exc:
             # A failed operation or an HTTP error is a real failure. A broken connection is not: the server restarts its
             # API and changes its certificate when it joins. The request, or the wait for its operation, can then break
@@ -293,10 +353,11 @@ class ClusterModule:
             if not exc.outcome_unknown and (exc.status is not None or exc.operation is not None):
                 raise
             unknown = exc
-            self.mod.warn(f"The connection broke during the join: {exc.message}. The module checks the result.")
+            self.mod.warn(f"The connection broke during the join: {exc.message.rstrip('.')}. The module checks the result.")
         self.mod.client.close()
         try:
-            cluster = self.read_with_cluster_cert(pem)
+            # After a join that took little time, the check gets CHECK_SECONDS, as before.
+            cluster = self.read_with_cluster_cert(pem, min(time.monotonic() + CHECK_SECONDS, deadline + MIN_ATTEMPT_SECONDS))
         except LXDClientError as exc:
             if unknown is None:
                 raise
@@ -309,31 +370,31 @@ class ClusterModule:
             self.mod.fail("the server did not join the cluster")
         self.mod.exit(True, before=before, after=after, cluster=cluster, certificate=pem)
 
-    def read_with_cluster_cert(self, pem: str) -> dict[str, t.Any]:
+    def read_with_cluster_cert(self, pem: str, deadline: float) -> dict[str, t.Any]:
         """Read C(GET /1.0/cluster) on a new connection that trusts only the cluster certificate.
 
         The cluster certificate names the first member, not this server. So this connection checks the certificate, but not the host name.
         The server can still restart its API after a join. So a connection error gets the same retries as a read of the client.
 
-        All attempts together get O(timeout) seconds, and CHECK_SECONDS at most. The socket timeout of an attempt is the
-        time that is left of that (not less than MIN_ATTEMPT_SECONDS, and not more than the whole time), and no attempt
-        starts when the time is over. So a server that accepts the connection and then stalls the TLS handshake, or
-        sends no answer, holds the read for that time once, and not once for each attempt.
+        All attempts together end at O(deadline) (a time.monotonic() value). The socket timeout of an attempt is the
+        time that is left, and no attempt starts when its pause would end after the deadline. So a server that accepts
+        the connection and then stalls the TLS handshake, or sends no answer, holds the read until the deadline, and
+        not longer.
         """
         if self.mod.client.unix_socket:
             # The unix socket has no certificate, so the normal client still works.
-            return self.read()
-        budget = min(self.mod.client.timeout, CHECK_SECONDS)
-        deadline = time.monotonic() + budget
+            cluster = self.mod.client.request("GET", "/1.0/cluster", deadline=deadline, floor=0).envelope.get("metadata")
+            return cluster or {}
         for attempt in range(SAFE_ATTEMPTS):
             conn = self.cluster_connection(pem)
-            conn.timeout = min(budget, max(MIN_ATTEMPT_SECONDS, deadline - time.monotonic()))
+            conn.timeout = max(0.001, deadline - time.monotonic())
             try:
                 conn.request("GET", "/1.0/cluster", headers=dict(self.mod.client.headers))
                 response = conn.getresponse()
                 reply = json.loads(response.read() or b"{}")
             except (OSError, ValueError, http.client.HTTPException) as exc:
-                if attempt + 1 < SAFE_ATTEMPTS and time.monotonic() < deadline and not isinstance(exc, ssl.SSLCertVerificationError):
+                in_time = time.monotonic() + attempt + 1 < deadline
+                if attempt + 1 < SAFE_ATTEMPTS and in_time and not isinstance(exc, ssl.SSLCertVerificationError):
                     time.sleep(attempt + 1)
                     continue
                 raise LXDClientError(f"cannot read the cluster state after the join: {exc}") from exc

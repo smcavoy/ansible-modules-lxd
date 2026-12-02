@@ -13,9 +13,10 @@ change.
 ## Layout
 
 - `plugins/module_utils/_client.py`: the one HTTP client. Read retries on a new connection, a write never twice,
-  ETag with `If-Match`, operation waits in slices of up to 60 s until `timeout` (each request of a wait gets the
-  time that is left, 10 s at least), streamed files (`download_to`,
-  `ChainedReader`). `LXDClientError` has `status`, `operation`, `outcome_unknown` and `detail`.
+  ETag with `If-Match`, operation waits in slices of up to 60 s until `timeout`, streamed files (`download_to`,
+  `ChainedReader`). The time rule (`docs/design/specs/README.md`, R2): a step (one request with all its attempts,
+  or one wait) ends at its deadline, `timeout` seconds after its start, and at most 10 s later
+  (`MIN_ATTEMPT_SECONDS`). `timeout` is the longest silence of a streamed transfer, not its length. `LXDClientError` has `status`, `operation`, `outcome_unknown` and `detail`.
 - `plugins/module_utils/_module.py`: `LXDModule`, the base of every module. Check mode, diff, one second run after
   a 412 or an "already exists" race, client notes as warnings, `http_log` at `-vvvv`.
 - `_resource.py` (plan and diff of plain objects), `_config.py` (config values and merge modes), `_backup.py`,
@@ -193,6 +194,9 @@ Found on 2026-11-28, on LXD 6.10.2.
 - LXD writes `features.images` into every new project. In a project with its own images, `public: true` answers
   400 "Images can only be marked public in the default project". Through a project with `features.images=false`
   the request makes the image of the default project public.
+- A join token lists the addresses of the members that are online and not evacuated, in join order. Each presents
+  the same cluster certificate, and `lxd init` uses the first that connects. LXD 6.10.2 accepted a join token whose
+  address list was changed.
 - A server that joins a cluster presents the cluster certificate at once, so a wait that reconnects with the old
   pinned certificate fails until its timeout. A member that was removed from a cluster no longer listens on its
   HTTPS port.

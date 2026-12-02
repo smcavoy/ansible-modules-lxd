@@ -58,6 +58,21 @@ The spec does not list them again.
 5. Treat `404` on `GET` as "not present". Treat every other error as a failure. Put the LXD error text in `msg`.
 6. Put `project` and `target` in the query string. URL-encode every path part.
 
+#### The time rule
+
+`timeout` is a promise to the task writer. A server that accepts a connection and then sends nothing must not hold a task much longer than `timeout`. The client keeps one rule:
+
+**A step ends at its deadline, `timeout` seconds after its start. Only an attempt that starts before the deadline with less than 10 seconds left still gets 10 seconds (`MIN_ATTEMPT_SECONDS`), so a step ends at most 10 seconds after its deadline.**
+
+1. A step is one request with all its attempts, or one wait for an operation. A module that opens its own connection or has its own retry loop names its steps in its spec and keeps the same rule.
+2. The socket timeout of an attempt (the connect, the TLS handshake, each read or send) is the time that is left until the deadline. No retry starts when its pause would end after the deadline.
+3. The 10 seconds are for a connect, a TLS handshake and a small answer on a slow link in the last seconds of a step. They never make an attempt of a plain request longer than `timeout`: with `timeout: 3`, a request to a server that stalls ends after 3 seconds.
+4. A read (`GET`, `HEAD`) gets up to three attempts, each on a new connection, with pauses of 1 and 2 seconds. A connection that breaks at once (a reset, a refused connection) is far from the deadline and gets all of them. An attempt that ran into its socket timeout used the whole time, so no attempt follows it. With a `timeout` of less than 4 seconds, the pauses do not fit, and a connection that breaks at once gets fewer attempts.
+5. A write is sent once, and only on a connection that already gave an answer. The small `GET` that proves a new connection is a request of its own, with its own deadline.
+6. The socket timeout is the longest silence, not the length of a transfer. A large upload or download that keeps moving is not cut, however long it takes. A download into a file that breaks in the middle starts again, as before: its deadline moves to `timeout` seconds after its last piece. A download that gets no piece for `timeout` seconds ends.
+7. The `GET` that reads the error text of a failed `HEAD` belongs to the request of the `HEAD` and gets the time that is left.
+8. The rule bounds a step, not a task. A task sends several requests, and each has its own deadline. A server that answers each request just before its deadline can hold a task for longer.
+
 ### R3. ETags
 
 Read the `ETag` header from each `GET`. LXD sends it as `Etag`, so read headers without regard to case.

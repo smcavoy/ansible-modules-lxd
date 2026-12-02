@@ -50,9 +50,11 @@ WAIT_SLICE_SECONDS = 60
 # LXD answers a wait slice on time. Its answer gets this many seconds to arrive: the slice that the client asks for
 # ends this long before the socket timeout of the request.
 WAIT_ANSWER_SECONDS = 5
-# The shortest socket timeout of one attempt that has a deadline. A connect, a TLS handshake and a small answer get
-# at least this long, also when less time is left, so that a short timeout does not fail on a slow link. A wait can
-# end this long after its deadline, and not later.
+# The time rule of the client: a step ends at its deadline, O(timeout) seconds after its start. A step is one request
+# with all its attempts, or one wait for an operation. The socket timeout of an attempt (the connect, the TLS handshake,
+# each read) is the time that is left, and no attempt starts after the deadline. One exception: an attempt that starts
+# with less time left than MIN_ATTEMPT_SECONDS still gets that long, so that a connect, a TLS handshake and a small
+# answer do not fail on a slow link in the last seconds. So a step can end this long after its deadline, and not later.
 MIN_ATTEMPT_SECONDS = 10
 # Bytes per read or write when a file streams to or from LXD.
 CHUNK_SIZE = 1024 * 1024
@@ -302,6 +304,8 @@ class LXDClient:
         self._conn: http.client.HTTPConnection | None = None
         self._proven = False
         self._used_at = 0.0
+        # When the last piece of a streamed download arrived in the current attempt, see request().
+        self._streamed_at: float | None = None
 
     @staticmethod
     def _default_socket() -> str:
@@ -460,6 +464,7 @@ class LXDClient:
                     sink.write(chunk)
                     sha.update(chunk)
                     size += len(chunk)
+                    self._streamed_at = time.monotonic()
                 # http.client gives an empty read when the server closes the connection in the middle of the body.
                 # Without this check, a download that broke looks complete.
                 expected = next((value for name, value in resp.getheaders() if name.lower() == "content-length"), None)
@@ -492,6 +497,7 @@ class LXDClient:
         timeout: float | None = None,
         sink: t.IO[bytes] | None = None,
         deadline: float | None = None,
+        floor: float = MIN_ATTEMPT_SECONDS,
     ) -> LXDResponse:
         """Send one request and return the response. HTTP errors raise L(LXDClientError).
 
@@ -499,8 +505,19 @@ class LXDClient:
         Any other method goes only on a connection that already gave an answer, and never goes twice.
         O(raw) can be an open file or a L(ChainedReader); it is sent in chunks with its length.
         O(sink) receives the body of a successful answer in chunks (see L(_exchange)).
-        O(deadline) (a time.monotonic() value) bounds the attempts: the socket timeout of an attempt (the connect, the TLS
-        handshake, each read) is the time that is left, but not less than MIN_ATTEMPT_SECONDS, and no retry starts after it.
+
+        All attempts of one request share one deadline, so a server that accepts a connection and then sends nothing
+        holds the request for O(timeout) seconds once, and not once for each attempt. The first attempt gets O(timeout)
+        as its socket timeout (the connect, the TLS handshake, each read or send). A retry gets the time that is left,
+        but not less than MIN_ATTEMPT_SECONDS and not more than O(timeout), and no retry starts when its pause would end
+        after the deadline. A connection that breaks at once is far from the deadline, so it gets all its retries.
+        The socket timeout is the longest silence, not the length of a transfer: a large file that keeps coming, or
+        going, is not cut. A download into O(sink) that breaks moves the deadline to O(timeout) seconds after its last
+        piece, so that a long download still starts again.
+        O(deadline) (a time.monotonic() value) is the deadline of a larger step, for example a wait: the socket timeout
+        of each attempt is then the time that is left, but not less than O(floor). The small GET before a write shares it.
+        O(floor) is 0 for a step whose last attempt belongs to a later part of it (the join of C(lxd_cluster)): such
+        a request ends at the deadline, and sends nothing when no time is left.
         """
         target = path
         clean_query = {k: v for k, v in (query or {}).items() if v is not None}
@@ -522,21 +539,35 @@ class LXDClient:
         if not safe and not self._ready_for_write():
             # A small GET proves that the TLS handshake of the connection is complete on the server.
             self.close()
-            self.request("GET", "/")
+            self.request("GET", "/", deadline=deadline, floor=floor)
         started = time.monotonic()
         entry: dict[str, t.Any] = {"method": method, "path": path, "query": clean_query}
         attempts = SAFE_ATTEMPTS if safe else 1
+        limit = self.timeout if timeout is None else timeout
+        # Without a deadline of the caller, the request is the step: its attempts share the deadline of the request.
+        own_deadline = deadline is None
+        if deadline is None:
+            deadline = started + limit
         for attempt in range(attempts):
-            attempt_timeout = timeout or self.timeout
-            if deadline is not None:
-                attempt_timeout = max(MIN_ATTEMPT_SECONDS, min(attempt_timeout, deadline - time.monotonic()))
+            if own_deadline:
+                attempt_timeout = limit if attempt == 0 else min(limit, max(MIN_ATTEMPT_SECONDS, deadline - time.monotonic()))
+            else:
+                attempt_timeout = max(floor, min(limit, deadline - time.monotonic()))
+            self._streamed_at = None
             try:
+                if attempt_timeout <= 0:
+                    # Only with a floor of 0: the step has no time left, so nothing is sent.
+                    raise TimeoutError("timed out")
                 result = self._exchange(method, target, data, send_headers, attempt_timeout, sink=sink)
                 break
             except _CONNECTION_ERRORS as exc:
                 self.close()
-                # A certificate that does not verify stays wrong. Only a broken connection gets a retry.
-                in_time = deadline is None or time.monotonic() + attempt + 1 < deadline
+                if own_deadline and sink is not None and self._streamed_at is not None:
+                    # The server sent a part of the file in this attempt, so it did not stall for the whole time.
+                    deadline = max(deadline, self._streamed_at + limit)
+                # A certificate that does not verify stays wrong. Only a broken connection gets a retry, and only when
+                # the pause before it ends before the deadline.
+                in_time = time.monotonic() + attempt + 1 < deadline
                 if attempt + 1 < attempts and in_time and not isinstance(exc, ssl.SSLCertVerificationError):
                     entry["retried"] = _exc_text(exc)
                     time.sleep(attempt + 1)
@@ -558,7 +589,9 @@ class LXDClient:
         if result.status >= 400:
             message = self._error_text(result)
             if method == "HEAD" and result.status != 404 and not result.body:
-                message = self._head_error_text(path, clean_query, target, send_headers, timeout or self.timeout, result.status) or message
+                # The GET for the error text belongs to the same request, so it gets the time that is left.
+                text_timeout = min(limit, max(MIN_ATTEMPT_SECONDS, deadline - time.monotonic()))
+                message = self._head_error_text(path, clean_query, target, send_headers, text_timeout, result.status) or message
             if result.status == 404:
                 raise LXDNotFoundError(message, 404)
             raise LXDClientError(message, result.status)
@@ -646,18 +679,24 @@ class LXDClient:
         etag: str | None = None,
         headers: dict[str, str] | None = None,
         raw: bytes | t.IO[bytes] | ChainedReader | None = None,
+        deadline: float | None = None,
+        floor: float = MIN_ATTEMPT_SECONDS,
     ) -> t.Any:
-        """Send a write and wait for its operation if it is async. Return the result metadata."""
+        """Send a write and wait for its operation if it is async. Return the result metadata.
+
+        With O(deadline) (a time.monotonic() value), the request and the wait together are one step that ends at it,
+        see L(request) and L(wait_operation) for O(floor).
+        """
         send_headers = dict(headers or {})
         if etag:
             send_headers["If-Match"] = etag
-        resp = self.request(method, path, query=query, body=body, headers=send_headers, raw=raw)
+        resp = self.request(method, path, query=query, body=body, headers=send_headers, raw=raw, deadline=deadline, floor=floor)
         env = resp.envelope
         if env.get("type") == "async":
-            return self.wait_operation(env.get("operation") or "")
+            return self.wait_operation(env.get("operation") or "", deadline=deadline, floor=floor)
         return env.get("metadata")
 
-    def wait_operation(self, operation: str) -> t.Any:
+    def wait_operation(self, operation: str, deadline: float | None = None, floor: float = MIN_ATTEMPT_SECONDS) -> t.Any:
         """Wait for an operation. Return its metadata. A failed operation raises L(LXDClientError).
 
         The wait ends at its deadline, O(timeout) seconds from now. It asks LXD in slices. The socket timeout of a slice
@@ -665,11 +704,16 @@ class LXDClient:
         answer cannot hold the wait longer. Only an attempt that starts with less than MIN_ATTEMPT_SECONDS left still
         gets that long, so the wait can end that much after the deadline. That is also the last attempt after a broken
         connection, when the pause before it ends at the deadline.
+
+        O(deadline) (a time.monotonic() value) replaces the deadline when the wait is a part of a larger step. With
+        O(floor) 0, no attempt gets more than the time that is left, and the wait ends at the deadline: the caller
+        then makes the last attempt of the step itself.
         """
         op_id = operation.rstrip("/").rsplit("/", 1)[-1]
         if not op_id:
             raise LXDClientError("LXD returned an async response without an operation")
-        deadline = time.monotonic() + self.timeout
+        if deadline is None:
+            deadline = time.monotonic() + self.timeout
         not_done = f"LXD operation {op_id} did not finish in {self.timeout} seconds."
         still_running = f"{not_done} It can still run on the server. Set a larger timeout, or run the task again when the operation is done."
         broke = False
@@ -677,7 +721,7 @@ class LXDClient:
             left = deadline - time.monotonic()
             # The socket timeout is the time that is left. The slice of LXD ends WAIT_ANSWER_SECONDS before it, so that
             # the answer to a slice that ran out arrives as an answer and not as a read timeout.
-            attempt_timeout = max(MIN_ATTEMPT_SECONDS, min(WAIT_SLICE_SECONDS + WAIT_ANSWER_SECONDS, left))
+            attempt_timeout = max(floor, min(WAIT_SLICE_SECONDS + WAIT_ANSWER_SECONDS, left))
             wait_slice = max(1, int(min(WAIT_SLICE_SECONDS, left, attempt_timeout - WAIT_ANSWER_SECONDS)))
             try:
                 resp = self.request(
@@ -686,6 +730,7 @@ class LXDClient:
                     query={"timeout": wait_slice},
                     timeout=attempt_timeout,
                     deadline=deadline,
+                    floor=floor,
                 )
             except LXDNotFoundError as exc:
                 if broke:
@@ -707,12 +752,16 @@ class LXDClient:
                     broke = True
                 # The wait slice ran out on the server (LXD answers 500 "context deadline exceeded"),
                 # or the connection broke after the read retries. The operation can still run.
+                last = f"The last error: {exc.message.rstrip('.')}."
+                timed_out = LXDClientError(f"{still_running} {last}", operation=op_id, outcome_unknown=True, detail=f"{not_done} {last}")
                 if time.monotonic() >= deadline:
-                    last = f"The last error: {exc.message.rstrip('.')}."
-                    raise LXDClientError(f"{still_running} {last}", operation=op_id, outcome_unknown=True, detail=f"{not_done} {last}") from exc
+                    raise timed_out from exc
                 if exc.status is None or stopping:
                     # When this pause ends at the deadline, one last attempt follows, with the shortest socket timeout.
                     time.sleep(min(WAIT_RECONNECT_SECONDS, max(0.0, deadline - time.monotonic())))
+                    if floor <= 0 and time.monotonic() >= deadline:
+                        # With a floor of 0 no attempt can follow: the wait ends at the deadline, with the error that it has.
+                        raise timed_out from exc
                 continue
             meta = resp.envelope.get("metadata") or {}
             status = meta.get("status")
