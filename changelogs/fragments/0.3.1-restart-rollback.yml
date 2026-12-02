@@ -1,9 +1,0 @@
----
-bugfixes:
-  - >-
-    lxd_instance, lxd_instance_device - with ``allow_restart``, a change that LXD accepted on the stopped instance and
-    that then stopped the start left the instance stopped with the new configuration. The module now writes the old
-    configuration back, starts the instance again, and fails with the error of the start, because the change is not
-    made. The message says that the change was taken back and whether the instance runs. If the write of the old
-    configuration or the second start fails too, the message says which configuration the instance has and that it
-    does not run. The task failed before and fails now; only the state of the instance after the failure is different.

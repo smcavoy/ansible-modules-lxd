@@ -1,9 +1,0 @@
----
-bugfixes:
-  - >-
-    all modules - the wait for an LXD operation ran up to 30 seconds past ``timeout`` when the server accepted a
-    connection and then stalled the TLS handshake, or sent no answer. Each connect, TLS handshake and read of the wait
-    now gets the time that is left of ``timeout``, and at least 10 seconds for one attempt, so the wait ends at
-    ``timeout``, or up to 10 seconds later when an attempt starts in the last seconds. The error is the same as before.
-    The wait still asks LXD in slices of up to 60 seconds, and a slice now ends 5 seconds before the socket timeout of
-    its request.

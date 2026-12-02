@@ -1,7 +1,0 @@
----
-bugfixes:
-  - >-
-    lxd_instance_device - when LXD cannot add, change, or remove a device while the instance runs and the task does
-    not set ``allow_restart``, the module returned only the error of LXD. The failure message now names the device and
-    says to set ``allow_restart``, in the wording of ``lxd_instance``, for example ``LXD cannot apply device ipv while
-    the instance runs. Set allow_restart. LXD said: ...``. The error of LXD is still in the message, at its end.
