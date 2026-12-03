@@ -553,3 +553,119 @@ releases:
     - 1128-r3-instance-device-instance-name.yml
     - 1128-trust-certificate-type-create-only.yml
     release_date: '2026-11-28'
+  0.3.1:
+    changes:
+      breaking_changes:
+      - all modules - a read (``GET`` or ``HEAD``) that gets no answer for ``timeout``
+        seconds is not tried again, and neither is a download that gets no data for
+        ``timeout`` seconds in the middle. Before, the read was tried up to three
+        times, each time with the whole ``timeout``, so a task passed when a later
+        attempt worked. Such a task now fails after ``timeout`` seconds with ``Cannot
+        reach LXD``. Use ``retries`` on the task, or a larger ``timeout``. With a
+        ``timeout`` of less than 4 seconds, a connection that breaks at once also
+        gets fewer than three attempts, because the pauses between them no longer
+        fit. This comes with the bug fix for a server that stalls, see Bugfixes.
+      bugfixes:
+      - 'all modules - a read (``GET`` or ``HEAD``) took up to three times ``timeout``
+        when the server accepted a connection and then sent no answer, or when its
+        packets were lost: each of the three attempts of the read had its own ``timeout``,
+        363 seconds with ``timeout=120``. The attempts of one request now share one
+        deadline, ``timeout`` seconds after the start of the request. A new attempt
+        gets the time that is left, and at least 10 seconds when it starts in the
+        last seconds, so a request ends at ``timeout``, or up to 10 seconds later.
+        A connection that breaks at once still gets its three attempts, and a write
+        is still sent only once. A large upload or download is not cut: ``timeout``
+        is the longest silence of the connection, as before, and a download that breaks
+        in the middle still starts again.'
+      - all modules - the wait for an LXD operation ran up to 30 seconds past ``timeout``
+        when the server accepted a connection and then stalled the TLS handshake,
+        or sent no answer. Each connect, TLS handshake and read of the wait now gets
+        the time that is left of ``timeout``, and at least 10 seconds for one attempt,
+        so the wait ends at ``timeout``, or up to 10 seconds later when an attempt
+        starts in the last seconds. The error is the same as before. The wait still
+        asks LXD in slices of up to 60 seconds, and a slice now ends 5 seconds before
+        the socket timeout of its request.
+      - lxd_auth_group - a permission ``url`` of a storage bucket with ``target``
+        got the wrong hint. LXD finds no bucket for such a URL, and for an entitlement
+        other than ``can_view`` it answers that the group cannot view the entity.
+        The module then said that the group needs the view of the project, which was
+        not the cause. The failure message now says that a storage bucket has no cluster
+        member and that ``target`` must go from the ``url``. It says the same when
+        LXD answers ``Failed finding entity ID`` for such a URL.
+      - lxd_cluster - with ``state=joined`` and ``server_cert`` or ``server_fingerprint``,
+        a join whose connection broke in the wait for the join operation took the
+        whole ``timeout`` of the task. The joined server presents the certificate
+        of the cluster at once, and each new connection of the wait failed the certificate
+        check. From the join request on, the module now trusts two certificates on
+        its connections to the server, both by fingerprint - the one that the server
+        presented before, which passed the checks of the task, and the one of the
+        cluster, whose fingerprint is in the token. It trusts no other certificate,
+        and the task still fails when the server presents another one. The module
+        still reads the result of the join on a connection that trusts only the cluster
+        certificate.
+      - lxd_cluster - with ``state=joined``, a server that stalled each new connection
+        after the join request held the task much longer than ``timeout``, 334 seconds
+        with ``timeout=120`` in a test. The wait for the join ended at ``timeout``,
+        and then each of the three attempts to read the cluster state had its own
+        60 seconds. The join request, the wait for its operation and that read now
+        share one deadline, ``timeout`` seconds after the start of the join request.
+        The wait still gets the whole ``timeout``. The read of the cluster state ends
+        10 seconds after that deadline at the latest, so it always has at least 10
+        seconds, and it still has up to 60 seconds after a join that took little time.
+        A connection that breaks at once still gets the same retries. The module still
+        reads the cluster state after every join, and its errors are the same as before.
+      - 'lxd_cluster - with ``state=joined``, the module reads the certificate of
+        the cluster from the addresses of the join token. It asked one address after
+        the other, and each had its own time, ``timeout`` seconds and 30 at most.
+        A token with addresses that accept no connection, or accept one and then stall,
+        added that time for each of them: 60 seconds before the join for two such
+        addresses, and 90 seconds until the task failed for three. All addresses now
+        share one deadline, ``timeout`` seconds and 30 at most for the whole read.
+        The module still asks the addresses in the order of the token, but it no longer
+        waits for one address before it asks the next: the next one starts after 1
+        second, or at once when the one before it failed. The first address that presents
+        the certificate of the token is used, so a member that answers gets the join
+        although an address before it stalls. A first address that answers is used
+        as before.'
+      - 'lxd_instance - with ``allow_restart``, the write to the stopped instance
+        held the ``volatile.*`` keys that the module had read while the instance ran.
+        LXD keeps its own records in these keys and changes them at a stop. So between
+        the write and the start, and for good when no start worked, the stopped instance
+        had ``volatile.last_state.power: RUNNING`` and the old ``volatile.<nic>.host_name``,
+        and it lost a key that LXD had set at the stop. With that power record LXD
+        starts the instance when the LXD daemon starts the next time. The module now
+        writes the ``volatile.*`` keys of a new read of the stopped instance, and
+        still writes a ``volatile.*`` key that the task itself changes. No task must
+        change. lxd_instance_device did not have this defect.'
+      - lxd_instance, lxd_instance_device - with ``allow_restart``, a change that
+        LXD accepted on the stopped instance and that then stopped the start left
+        the instance stopped with the new configuration. The module now writes the
+        old configuration back, starts the instance again, and fails with the error
+        of the start, because the change is not made. The message says that the change
+        was taken back and whether the instance runs. If the write of the old configuration
+        or the second start fails too, the message says which configuration the instance
+        has and that it does not run. The task failed before and fails now; only the
+        state of the instance after the failure is different.
+      - 'lxd_instance_device - when LXD cannot add, change, or remove a device while
+        the instance runs and the task does not set ``allow_restart``, the module
+        returned only the error of LXD. The failure message now names the device and
+        says to set ``allow_restart``, in the wording of ``lxd_instance``, for example
+        ``LXD cannot apply device ipv while the instance runs. Set allow_restart.
+        LXD said: ...``. The error of LXD is still in the message, at its end.'
+      release_summary: 'This release has bug fixes: one failure message of lxd_auth_group,
+        the restart for a change of lxd_instance and lxd_instance_device, the join
+        of lxd_cluster, and requests and waits against a server that stalls. One fix
+        is a breaking change: a read that gets no answer for timeout seconds is not
+        tried again.'
+    fragments:
+    - 0.3.1-device-restart-hint.yml
+    - 0.3.1-join-deadline.yml
+    - 0.3.1-join-token-addresses.yml
+    - 0.3.1-join-wait-certificate.yml
+    - 0.3.1-release-summary.yml
+    - 0.3.1-request-deadline.yml
+    - 0.3.1-restart-rollback.yml
+    - 0.3.1-restart-volatile-keys.yml
+    - 0.3.1-wait-deadline.yml
+    - bucket-target-hint.yml
+    release_date: '2026-12-02'

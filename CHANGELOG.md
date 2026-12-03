@@ -2,33 +2,63 @@
 
 **Topics**
 
-- <a href="#v0-3-0">v0\.3\.0</a>
+- <a href="#v0-3-1">v0\.3\.1</a>
     - <a href="#release-summary">Release Summary</a>
-    - <a href="#minor-changes">Minor Changes</a>
     - <a href="#breaking-changes--porting-guide">Breaking Changes / Porting Guide</a>
     - <a href="#bugfixes">Bugfixes</a>
-- <a href="#v0-2-0">v0\.2\.0</a>
+- <a href="#v0-3-0">v0\.3\.0</a>
     - <a href="#release-summary-1">Release Summary</a>
+    - <a href="#minor-changes">Minor Changes</a>
     - <a href="#breaking-changes--porting-guide-1">Breaking Changes / Porting Guide</a>
+    - <a href="#bugfixes-1">Bugfixes</a>
+- <a href="#v0-2-0">v0\.2\.0</a>
+    - <a href="#release-summary-2">Release Summary</a>
+    - <a href="#breaking-changes--porting-guide-2">Breaking Changes / Porting Guide</a>
 - <a href="#v0-1-3">v0\.1\.3</a>
     - <a href="#security-fixes">Security Fixes</a>
-    - <a href="#bugfixes-1">Bugfixes</a>
-- <a href="#v0-1-2">v0\.1\.2</a>
-    - <a href="#release-summary-2">Release Summary</a>
     - <a href="#bugfixes-2">Bugfixes</a>
-- <a href="#v0-1-1">v0\.1\.1</a>
+- <a href="#v0-1-2">v0\.1\.2</a>
     - <a href="#release-summary-3">Release Summary</a>
-    - <a href="#security-fixes-1">Security Fixes</a>
     - <a href="#bugfixes-3">Bugfixes</a>
-- <a href="#v0-1-0">v0\.1\.0</a>
+- <a href="#v0-1-1">v0\.1\.1</a>
     - <a href="#release-summary-4">Release Summary</a>
+    - <a href="#security-fixes-1">Security Fixes</a>
     - <a href="#bugfixes-4">Bugfixes</a>
+- <a href="#v0-1-0">v0\.1\.0</a>
+    - <a href="#release-summary-5">Release Summary</a>
+    - <a href="#bugfixes-5">Bugfixes</a>
     - <a href="#new-modules">New Modules</a>
+
+<a id="v0-3-1"></a>
+## v0\.3\.1
+
+<a id="release-summary"></a>
+### Release Summary
+
+This release has bug fixes\: one failure message of lxd\_auth\_group\, the restart for a change of lxd\_instance and lxd\_instance\_device\, the join of lxd\_cluster\, and requests and waits against a server that stalls\. One fix is a breaking change\: a read that gets no answer for timeout seconds is not tried again\.
+
+<a id="breaking-changes--porting-guide"></a>
+### Breaking Changes / Porting Guide
+
+* all modules \- a read \(<code>GET</code> or <code>HEAD</code>\) that gets no answer for <code>timeout</code> seconds is not tried again\, and neither is a download that gets no data for <code>timeout</code> seconds in the middle\. Before\, the read was tried up to three times\, each time with the whole <code>timeout</code>\, so a task passed when a later attempt worked\. Such a task now fails after <code>timeout</code> seconds with <code>Cannot reach LXD</code>\. Use <code>retries</code> on the task\, or a larger <code>timeout</code>\. With a <code>timeout</code> of less than 4 seconds\, a connection that breaks at once also gets fewer than three attempts\, because the pauses between them no longer fit\. This comes with the bug fix for a server that stalls\, see Bugfixes\.
+
+<a id="bugfixes"></a>
+### Bugfixes
+
+* all modules \- a read \(<code>GET</code> or <code>HEAD</code>\) took up to three times <code>timeout</code> when the server accepted a connection and then sent no answer\, or when its packets were lost\: each of the three attempts of the read had its own <code>timeout</code>\, 363 seconds with <code>timeout\=120</code>\. The attempts of one request now share one deadline\, <code>timeout</code> seconds after the start of the request\. A new attempt gets the time that is left\, and at least 10 seconds when it starts in the last seconds\, so a request ends at <code>timeout</code>\, or up to 10 seconds later\. A connection that breaks at once still gets its three attempts\, and a write is still sent only once\. A large upload or download is not cut\: <code>timeout</code> is the longest silence of the connection\, as before\, and a download that breaks in the middle still starts again\.
+* all modules \- the wait for an LXD operation ran up to 30 seconds past <code>timeout</code> when the server accepted a connection and then stalled the TLS handshake\, or sent no answer\. Each connect\, TLS handshake and read of the wait now gets the time that is left of <code>timeout</code>\, and at least 10 seconds for one attempt\, so the wait ends at <code>timeout</code>\, or up to 10 seconds later when an attempt starts in the last seconds\. The error is the same as before\. The wait still asks LXD in slices of up to 60 seconds\, and a slice now ends 5 seconds before the socket timeout of its request\.
+* lxd\_auth\_group \- a permission <code>url</code> of a storage bucket with <code>target</code> got the wrong hint\. LXD finds no bucket for such a URL\, and for an entitlement other than <code>can\_view</code> it answers that the group cannot view the entity\. The module then said that the group needs the view of the project\, which was not the cause\. The failure message now says that a storage bucket has no cluster member and that <code>target</code> must go from the <code>url</code>\. It says the same when LXD answers <code>Failed finding entity ID</code> for such a URL\.
+* lxd\_cluster \- with <code>state\=joined</code> and <code>server\_cert</code> or <code>server\_fingerprint</code>\, a join whose connection broke in the wait for the join operation took the whole <code>timeout</code> of the task\. The joined server presents the certificate of the cluster at once\, and each new connection of the wait failed the certificate check\. From the join request on\, the module now trusts two certificates on its connections to the server\, both by fingerprint \- the one that the server presented before\, which passed the checks of the task\, and the one of the cluster\, whose fingerprint is in the token\. It trusts no other certificate\, and the task still fails when the server presents another one\. The module still reads the result of the join on a connection that trusts only the cluster certificate\.
+* lxd\_cluster \- with <code>state\=joined</code>\, a server that stalled each new connection after the join request held the task much longer than <code>timeout</code>\, 334 seconds with <code>timeout\=120</code> in a test\. The wait for the join ended at <code>timeout</code>\, and then each of the three attempts to read the cluster state had its own 60 seconds\. The join request\, the wait for its operation and that read now share one deadline\, <code>timeout</code> seconds after the start of the join request\. The wait still gets the whole <code>timeout</code>\. The read of the cluster state ends 10 seconds after that deadline at the latest\, so it always has at least 10 seconds\, and it still has up to 60 seconds after a join that took little time\. A connection that breaks at once still gets the same retries\. The module still reads the cluster state after every join\, and its errors are the same as before\.
+* lxd\_cluster \- with <code>state\=joined</code>\, the module reads the certificate of the cluster from the addresses of the join token\. It asked one address after the other\, and each had its own time\, <code>timeout</code> seconds and 30 at most\. A token with addresses that accept no connection\, or accept one and then stall\, added that time for each of them\: 60 seconds before the join for two such addresses\, and 90 seconds until the task failed for three\. All addresses now share one deadline\, <code>timeout</code> seconds and 30 at most for the whole read\. The module still asks the addresses in the order of the token\, but it no longer waits for one address before it asks the next\: the next one starts after 1 second\, or at once when the one before it failed\. The first address that presents the certificate of the token is used\, so a member that answers gets the join although an address before it stalls\. A first address that answers is used as before\.
+* lxd\_instance \- with <code>allow\_restart</code>\, the write to the stopped instance held the <code>volatile\.\*</code> keys that the module had read while the instance ran\. LXD keeps its own records in these keys and changes them at a stop\. So between the write and the start\, and for good when no start worked\, the stopped instance had <code>volatile\.last\_state\.power\: RUNNING</code> and the old <code>volatile\.\<nic\>\.host\_name</code>\, and it lost a key that LXD had set at the stop\. With that power record LXD starts the instance when the LXD daemon starts the next time\. The module now writes the <code>volatile\.\*</code> keys of a new read of the stopped instance\, and still writes a <code>volatile\.\*</code> key that the task itself changes\. No task must change\. lxd\_instance\_device did not have this defect\.
+* lxd\_instance\, lxd\_instance\_device \- with <code>allow\_restart</code>\, a change that LXD accepted on the stopped instance and that then stopped the start left the instance stopped with the new configuration\. The module now writes the old configuration back\, starts the instance again\, and fails with the error of the start\, because the change is not made\. The message says that the change was taken back and whether the instance runs\. If the write of the old configuration or the second start fails too\, the message says which configuration the instance has and that it does not run\. The task failed before and fails now\; only the state of the instance after the failure is different\.
+* lxd\_instance\_device \- when LXD cannot add\, change\, or remove a device while the instance runs and the task does not set <code>allow\_restart</code>\, the module returned only the error of LXD\. The failure message now names the device and says to set <code>allow\_restart</code>\, in the wording of <code>lxd\_instance</code>\, for example <code>LXD cannot apply device ipv while the instance runs\. Set allow\_restart\. LXD said\: \.\.\.</code>\. The error of LXD is still in the message\, at its end\.
 
 <a id="v0-3-0"></a>
 ## v0\.3\.0
 
-<a id="release-summary"></a>
+<a id="release-summary-1"></a>
 ### Release Summary
 
 This release adds permissions by fields to lxd\_auth\_group\, gives two return values and two options a new name \(the old option names stay as aliases\)\, and has fixes from the reviews of the modules against LXD 6\.10\.2\. Six changes can break a task that runs with 0\.2\.0\: see the breaking changes\.
@@ -41,7 +71,7 @@ This release adds permissions by fields to lxd\_auth\_group\, gives two return v
 * lxd\_auth\_identity \- option <code>type</code> \-\> <code>authentication\_method</code>\, which is the name of the field in LXD\. The old name <code>type</code> stays as an alias\, so no task must change\. The values <code>tls</code>\, <code>bearer</code> and <code>oidc</code> stay\. The key <code>type</code> of the returned <code>identity</code> is another field of LXD \(for example <code>Client certificate</code>\) and does not change\.
 * lxd\_auth\_info \- option <code>identity\_type</code> \-\> <code>authentication\_method</code>\, the same name as in <code>lxd\_auth\_identity</code> and in LXD\. The old name <code>identity\_type</code> stays as an alias\, so no task must change\. The option keeps only the identities with this authentication method\.
 
-<a id="breaking-changes--porting-guide"></a>
+<a id="breaking-changes--porting-guide-1"></a>
 ### Breaking Changes / Porting Guide
 
 * lxd\_auth\_group \- return key <code>auth\_group</code> \-\> <code>group</code>\. The old key is gone\. The new name agrees with <code>groups</code> of <code>lxd\_auth\_info</code>\, with the sister modules \(<code>identity</code>\, <code>identity\_provider\_group</code>\) and with the LXD entity type <code>group</code>\. Change the task\: write <code>result\.group</code> where it reads <code>result\.auth\_group</code>\.
@@ -51,7 +81,7 @@ This release adds permissions by fields to lxd\_auth\_group\, gives two return v
 * lxd\_network\_load\_balancer \- a fix that can fail a task\. Before\: <code>listen\_address</code> <code>0\.0\.0\.0</code> or <code>\:\:</code> passed\. LXD reads that address as a request to allocate a listen address\, so the load balancer got another address than the task named\, and the next run did not find it and made one more\. Now\: the module fails before any request\, as lxd\_network\_forward does\. Change the task\: give the listen address itself\.
 * lxd\_trust\_certificate \- a fix that changes a run in check mode\. Before\: another <code>type</code> on an entry that exists predicted a change in check mode with no warning\, and a normal run then failed\, because LXD refuses the change \(<code>The certificate type cannot be changed</code>\)\. Now\: the module uses <code>type</code> only when it adds the entry\. On an existing entry it warns\, keeps the type\, and still applies the other options of the task\. Change the task\: give the type that the entry has\, or remove the entry and add it again with the new type\.
 
-<a id="bugfixes"></a>
+<a id="bugfixes-1"></a>
 ### Bugfixes
 
 * lxd\_auth\_group \- a permission <code>url</code> whose entity name holds a reserved character now works\. LXD returns such a name with <code>\:</code>\, <code>\@</code>\, <code>\+</code> and <code>\=</code> not percent\-encoded\, and refuses a raw <code>\:</code> or a raw space in a request for an entity of a project\. Before\, a task with <code>\%3A</code>\, <code>\%40</code>\, <code>\%2B</code> or <code>\%3D</code> in the <code>url</code> reported a change on each run\, a raw <code>\:</code> or a raw space failed with HTTP 500\, and every later change of a group that held a permission on a name with <code>\:</code> failed\, because the module sent the URL back as LXD had returned it\. The module now compares the decoded names and sends each name percent\-encoded\. Such a task no longer reports <code>changed</code> on each run\, so a handler or a <code>when\: result\.changed</code> that depended on it no longer runs\. A <code>/</code> inside a name must still be written as <code>\%2F</code>\.
@@ -68,12 +98,12 @@ This release adds permissions by fields to lxd\_auth\_group\, gives two return v
 <a id="v0-2-0"></a>
 ## v0\.2\.0
 
-<a id="release-summary-1"></a>
+<a id="release-summary-2"></a>
 ### Release Summary
 
 The option <code>trust\_token</code> of <code>lxd\_cluster\_link</code> has the new name <code>link\_token</code>\. This is the first version on Ansible Galaxy\. Tested against LXD 6\.10\.1\.
 
-<a id="breaking-changes--porting-guide-1"></a>
+<a id="breaking-changes--porting-guide-2"></a>
 ### Breaking Changes / Porting Guide
 
 * lxd\_cluster\_link \- the option <code>trust\_token</code> and the return value <code>trust\_token</code> have the new name <code>link\_token</code>\. The old name hid the connection option <code>trust\_token</code>\, which adds the client certificate to the trust store of the server\; that option now works in this module as in every other module\. Change <code>trust\_token</code> to <code>link\_token</code> in tasks that activate a link\, and <code>result\.trust\_token</code> to <code>result\.link\_token</code> where a task reads the token of a pending link\. A task that still gives only <code>trust\_token</code> makes a pending link and gets a warning \([https\://github\.com/smcavoy/ansible\-modules\-lxd/pull/2](https\://github\.com/smcavoy/ansible\-modules\-lxd/pull/2)\)\.
@@ -86,7 +116,7 @@ The option <code>trust\_token</code> of <code>lxd\_cluster\_link</code> has the 
 
 * lxd\_server\_config\, lxd\_server\_info \- the modules now mask the password in the URL of <code>core\.proxy\_http</code> and <code>core\.proxy\_https</code> in the result and the diff\, for example <code>http\://user\:\*\*\*\*\*\*\*\*\@proxy\:3128</code>\. The user\, the host\, and the port stay\. <code>lxd\_server\_config</code> also names the password of the task to Ansible as a secret\, and still compares the real values\. Before\, the password was in the output\.
 
-<a id="bugfixes-1"></a>
+<a id="bugfixes-2"></a>
 ### Bugfixes
 
 * lxd\_cluster \- a boolean <code>value</code> in <code>join\_config</code> now goes to LXD as <code>\"true\"</code> or <code>\"false\"</code>\. Before\, <code>true</code> went as <code>\"True\"</code> and <code>false</code> as an empty string\.
@@ -102,12 +132,12 @@ The option <code>trust\_token</code> of <code>lxd\_cluster\_link</code> has the 
 <a id="v0-1-2"></a>
 ## v0\.1\.2
 
-<a id="release-summary-2"></a>
+<a id="release-summary-3"></a>
 ### Release Summary
 
 A bugfix release\. <code>lxd\_network</code> and <code>lxd\_storage\_pool</code> now fail on a network or a pool whose cluster create did not finish \(the status <code>Pending</code> or <code>Errored</code>\)\. Before\, they reported <code>ok</code> for an object that LXD cannot use\. Tested against LXD 6\.10\.1\.
 
-<a id="bugfixes-2"></a>
+<a id="bugfixes-3"></a>
 ### Bugfixes
 
 * lxd\_network\, lxd\_storage\_pool \- a network or a pool whose cluster create did not finish now fails the task\. LXD 6\.10\.1 leaves such an object with the status <code>Pending</code> \(the create stopped after the member step\) or <code>Errored</code> \(the cluster step failed\)\, and cannot use it\. Before\, the modules reported <code>ok</code>\. The message names the status and the members\, and says to remove the object with <code>state\=absent</code> and run the task again\.
@@ -115,7 +145,7 @@ A bugfix release\. <code>lxd\_network</code> and <code>lxd\_storage\_pool</code>
 <a id="v0-1-1"></a>
 ## v0\.1\.1
 
-<a id="release-summary-3"></a>
+<a id="release-summary-4"></a>
 ### Release Summary
 
 A bugfix release\. It has the fixes of a code review and the fix for file writes on a full disk\. Two tasks that reported a change on every run now fail with a clear message\, because LXD cannot do what they ask\: <code>lxd\_instance\_file</code> for a directory that exists with another owner or mode\, and <code>lxd\_image</code> with <code>expires\_at\=\"\"</code> on an image that has an expiry date\. Tested against LXD 6\.10\.1\.
@@ -126,7 +156,7 @@ A bugfix release\. It has the fixes of a code review and the fix for file writes
 * lxd\_network\, lxd\_network\_info \- the modules now mask the BGP peer passwords \(<code>bgp\.peers\.\<name\>\.password</code>\) in the result and the diff\. Before\, the password was in the output of the task\.
 * lxd\_storage\_pool\, lxd\_storage\_pool\_info \- the modules now mask the secrets of the remote storage drivers \(<code>alletra\.user\.password</code>\, <code>powerflex\.user\.password</code>\, <code>powerstore\.user\.password</code>\, <code>pure\.api\.token</code>\) in the result and the diff\.
 
-<a id="bugfixes-3"></a>
+<a id="bugfixes-4"></a>
 ### Bugfixes
 
 * lxd\_auth\_group \- a permission URL of an entity in the default project without <code>\?project\=default</code> no longer reports a change on every run\.
@@ -148,12 +178,12 @@ A bugfix release\. It has the fixes of a code review and the fix for file writes
 <a id="v0-1-0"></a>
 ## v0\.1\.0
 
-<a id="release-summary-4"></a>
+<a id="release-summary-5"></a>
 ### Release Summary
 
 The first release of <code>smcavoy\.lxd</code>\: 63 modules for the LXD 6\.10 REST API\, with no Python dependency outside ansible\-core\. Tested against LXD 6\.10\.1 on standalone servers\, clusters\, linked clusters and MicroCloud \(OVN and Ceph\)\, on ansible\-core 2\.19 to 2\.22 and Python 3\.11 to 3\.13\.
 
-<a id="bugfixes-4"></a>
+<a id="bugfixes-5"></a>
 ### Bugfixes
 
 * all modules \- <code>state\=absent</code> with a project that does not exist now fails and names the project\, instead of reporting the object as absent\. A missing parent object gives a warning\.
