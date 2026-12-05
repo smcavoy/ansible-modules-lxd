@@ -19,6 +19,7 @@
       status_code: [200, 202, 404]
   vars:
     pool: "t-{{ lxd_run_id }}-cpool"
+    perm_vol: "t-{{ lxd_run_id }}-pvol"
     pending_pool: "t-{{ lxd_run_id }}-ppend"
     errored_pool: "t-{{ lxd_run_id }}-perr"
   block:
@@ -89,6 +90,33 @@
             | selectattr('key', 'eq', 'rsync.bwlimit') | map(attribute='value') | list == ['20MB', '20MB', '20MB']
           - s7_server.results | map(attribute='json.metadata.config.source') | list == lxd_cluster_pool_dirs
 
+    - name: "PT5: make a volume on the first member"
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ pool }}"
+        name: "{{ perm_vol }}"
+        target: "{{ lxd_members[0] }}"
+    - name: "PT5: a group gets a permission on the volume of the member"
+      ansible.builtin.include_tasks: "{{ role_path }}/../lxd_auth_group/tasks/permission_case.yml"
+      vars:
+        pc_id: PT5
+        pc_group: "t-{{ lxd_run_id }}-pt5"
+        pc_project: default
+        pc_entity:
+          entity_type: storage_volume
+          pool: "{{ pool }}"
+          volume_type: custom
+          name: "{{ perm_vol }}"
+          project: default
+          target: "{{ lxd_members[0] }}"
+          entitlement: can_view
+        pc_url: "/1.0/storage-pools/{{ pool }}/volumes/custom/{{ perm_vol }}?project=default&target={{ lxd_members[0] }}"
+    - name: "PT5: delete the volume"
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ pool }}"
+        name: "{{ perm_vol }}"
+        target: "{{ lxd_members[0] }}"
+        state: absent
+
     - name: "S8: delete the pool"
       smcavoy.lxd.lxd_storage_pool:
         name: "{{ pool }}"
@@ -154,6 +182,13 @@
           - "'has the status Errored' in s10_result.msg"
           - s10_absent is changed
   always:
+    - name: Remove the volume of the permission case
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ pool }}"
+        name: "{{ perm_vol }}"
+        target: "{{ lxd_members[0] }}"
+        state: absent
+      failed_when: false
     - name: Remove the test pools
       smcavoy.lxd.lxd_storage_pool:
         name: "{{ item }}"

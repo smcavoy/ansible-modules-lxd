@@ -20,6 +20,8 @@
   vars:
     net1: "t{{ lxd_run_id }}p1"
     net2: "t{{ lxd_run_id }}p2"
+    perm_net: "t{{ lxd_run_id }}p3"
+    perm_prj: "t-{{ lxd_run_id }}-pn"
     peer_url: "{{ lxd_url }}/1.0/networks/{{ net1 }}/peers/to2"
   block:
     - name: Create two OVN networks
@@ -197,7 +199,44 @@
     - name: "C11: log the status of the peer back after the delete"
       ansible.builtin.debug:
         msg: "LXDTEST-FACT peer-back-after-delete {{ c11_back.peer.status }}"
+
+    - name: "PT4: make a project with its own networks"
+      smcavoy.lxd.lxd_project:
+        name: "{{ perm_prj }}"
+        config:
+          features.networks: "true"
+    - name: "PT4: make an OVN network in the project"
+      smcavoy.lxd.lxd_network:
+        name: "{{ perm_net }}"
+        project: "{{ perm_prj }}"
+        type: ovn
+        config:
+          network: "{{ lxd_ovn_uplink }}"
+    - name: "PT4: a group gets a permission on the network of the project"
+      ansible.builtin.include_tasks: "{{ role_path }}/../lxd_auth_group/tasks/permission_case.yml"
+      vars:
+        pc_id: PT4
+        pc_group: "t-{{ lxd_run_id }}-pt4"
+        pc_project: "{{ perm_prj }}"
+        pc_entity: {entity_type: network, name: "{{ perm_net }}", project: "{{ perm_prj }}", entitlement: can_view}
+        pc_url: "/1.0/networks/{{ perm_net }}?project={{ perm_prj }}"
   always:
+    - name: Remove the network of the project
+      smcavoy.lxd.lxd_network:
+        name: "{{ perm_net }}"
+        project: "{{ perm_prj }}"
+        state: absent
+      failed_when: false
+    - name: Remove the project
+      smcavoy.lxd.lxd_project:
+        name: "{{ perm_prj }}"
+        state: absent
+      failed_when: false
+    - name: Remove the group of the permission case
+      smcavoy.lxd.lxd_auth_group:
+        name: "t-{{ lxd_run_id }}-pt4"
+        state: absent
+      failed_when: false
     - name: Remove the peer back
       smcavoy.lxd.lxd_network_peer:
         network: "{{ net2 }}"

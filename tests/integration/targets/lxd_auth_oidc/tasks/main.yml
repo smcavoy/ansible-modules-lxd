@@ -18,6 +18,7 @@
     oi_provider: "{{ role_path }}/files/oidc_provider.py"
     oi_email: "t-{{ lxd_run_id }}-alice@example.org"
     oi_email_unverified: "t-{{ lxd_run_id }}-bob@example.org"
+    oi_email_no_claim: "t-{{ lxd_run_id }}-carol@example.org"
     oi_grp: "t-{{ lxd_run_id }}-oi-grp"
     oi_mapped: "t-{{ lxd_run_id }}-oi-map"
     # The name of the group at the provider. It comes to LXD in the claim "groups".
@@ -30,11 +31,16 @@
       - entity_type: identity
         url: "{{ oi_identity_url }}"
         entitlement: can_view
-    oi_keys: ["oidc.issuer", "oidc.client.id", "oidc.groups.claim"]
+    oi_keys: ["oidc.issuer", "oidc.client.id", "oidc.groups.claim", "oidc.email.verification_claim"]
   block:
     - name: "Read the server config, to restore the OIDC keys at the end"
       smcavoy.lxd.lxd_server_info:
       register: oi_before
+    # LXD 6.10.3 added the key oidc.email.verification_claim and the rule that the issuer stays while OIDC identities
+    # exist. The cases OI4 and OI5 run only on a server with this extension.
+    - name: "See if the server has the email verification claim key"
+      ansible.builtin.set_fact:
+        oi_has_claim_key: "{{ 'oidc_email_verification_claim' in oi_before.server.api_extensions }}"
     - name: "Make a folder for the files of the provider"
       ansible.builtin.tempfile:
         state: directory
@@ -43,7 +49,7 @@
       ansible.builtin.set_fact:
         oi_password: "{{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) }}"
       no_log: true
-    - name: "Write the users of the provider: one with a verified email address, one with an email address that is not verified"
+    - name: "Write the users of the provider: a verified email address, an email address that is not verified, and no verification claim"
       ansible.builtin.copy:
         dest: "{{ oi_dir.path }}/users.json"
         mode: "0600"
@@ -60,6 +66,11 @@
             email: "{{ oi_email_unverified }}"
             email_verified: false
             name: "Bob Test"
+          carol:
+            password: "{{ oi_password }}"
+            email: "{{ oi_email_no_claim }}"
+            email_verified: null
+            name: "Carol Test"
       no_log: true
     - name: "Start the provider"
       ansible.builtin.command:
@@ -141,7 +152,7 @@
           grant_type: password
           username: "{{ item }}"
           password: "{{ oi_password }}"
-      loop: [alice, bob]
+      loop: [alice, bob, carol]
       register: oi3_tokens
       retries: 3
       delay: 2
@@ -210,6 +221,36 @@
           - oi_email in (au7_all.identities | map(attribute='id') | list)
           - "'tls' in (au7_all.identities | map(attribute='authentication_method') | list)"
           - oi_email not in (au7_tls.identities | map(attribute='id') | list)
+
+    - name: "OI4: change and remove the issuer while an OIDC identity exists"
+      smcavoy.lxd.lxd_server_config:
+        config:
+          oidc.issuer: "{{ item }}"
+      loop: ["{{ oi_issuer }}/other", null]
+      register: oi4_change
+      ignore_errors: true
+      when: oi_has_claim_key
+    - name: "OI4: give the issuer the value that it has"
+      smcavoy.lxd.lxd_server_config:
+        config:
+          oidc.issuer: "{{ oi_issuer }}"
+      register: oi4_same
+      when: oi_has_claim_key
+    - name: "OI4: read the server"
+      smcavoy.lxd.lxd_server_info:
+      register: oi4_server
+      when: oi_has_claim_key
+    - name: "OI4: LXD keeps the issuer while an OIDC identity exists, and the module fails with the message of LXD"
+      ansible.builtin.assert:
+        that:
+          - oi4_change.results | map(attribute='failed') | list == [true, true]
+          - oi4_change.results | map(attribute='changed') | list == [false, false]
+          - "'cannot be changed while OIDC identities exist' in oi4_change.results[0].msg"
+          - "'cannot be changed while OIDC identities exist' in oi4_change.results[1].msg"
+          - "'Traceback' not in (oi4_change.results | map(attribute='msg') | join(' '))"
+          - oi4_same is not changed
+          - oi4_server.server.config['oidc.issuer'] == oi_issuer
+      when: oi_has_claim_key
 
     - name: "AID8: check mode predicts the groups of the OIDC identity"
       smcavoy.lxd.lxd_auth_identity:
@@ -396,12 +437,136 @@
           - aid9_again is not changed
           - oi_email not in (aid9_server.identities | map(attribute='id') | list)
           - (aid9_server.groups | selectattr('name', 'equalto', oi_grp) | first).permissions | default([], true) == []
+
+    - name: "OI5: on a server with the email verification claim key"
+      when: oi_has_claim_key
+      block:
+        - name: "OI5: ask LXD with the tokens of the users without a verified email address, with the default claim"
+          ansible.builtin.uri: &oi5_login
+            url: "{{ lxd_url }}/1.0"
+            ca_path: "{{ lxd_server_cert }}"
+            http_agent: "{{ oi_agent }}"
+            headers:
+              Authorization: "Bearer {{ item }}"
+            status_code: [200, 401, 403]
+          loop:
+            - "{{ oi3_tokens.results[1].json.access_token }}"
+            - "{{ oi3_tokens.results[2].json.access_token }}"
+          register: oi5_default
+          retries: 3
+          delay: 2
+          until: oi5_default is not failed
+          no_log: true
+        - name: "OI5: check mode predicts the key"
+          smcavoy.lxd.lxd_server_config:
+            config:
+              oidc.email.verification_claim: none
+          check_mode: true
+          register: oi5_check
+        - name: "OI5: read the server"
+          smcavoy.lxd.lxd_server_info:
+          register: oi5_check_server
+        - name: "OI5: set the claim to none, so LXD does not look for a verified email address"
+          smcavoy.lxd.lxd_server_config:
+            config:
+              oidc.email.verification_claim: none
+          register: oi5_set
+        - name: "OI5: set it again"
+          smcavoy.lxd.lxd_server_config:
+            config:
+              oidc.email.verification_claim: none
+          register: oi5_again
+        - name: "OI5: read the server"
+          smcavoy.lxd.lxd_server_info:
+          register: oi5_set_server
+        - name: "OI5: ask LXD with the same tokens"
+          ansible.builtin.uri: *oi5_login
+          loop:
+            - "{{ oi3_tokens.results[1].json.access_token }}"
+            - "{{ oi3_tokens.results[2].json.access_token }}"
+          register: oi5_none
+          retries: 3
+          delay: 2
+          until: oi5_none is not failed
+          no_log: true
+        - name: "OI5: read the OIDC identities"
+          smcavoy.lxd.lxd_auth_info:
+            gather: [identities]
+            authentication_method: oidc
+          register: oi5_identities
+        - name: "OI5: delete the identities that the two logins made"
+          smcavoy.lxd.lxd_auth_identity:
+            authentication_method: oidc
+            name: "{{ item }}"
+            state: absent
+          loop: ["{{ oi_email_unverified }}", "{{ oi_email_no_claim }}"]
+          register: oi5_deleted
+        - name: "OI5: check mode predicts the removal of the key"
+          smcavoy.lxd.lxd_server_config:
+            config:
+              oidc.email.verification_claim: null
+          check_mode: true
+          register: oi5_unset_check
+        - name: "OI5: remove the key"
+          smcavoy.lxd.lxd_server_config:
+            config:
+              oidc.email.verification_claim: null
+          register: oi5_unset
+        - name: "OI5: remove it again"
+          smcavoy.lxd.lxd_server_config:
+            config:
+              oidc.email.verification_claim: null
+          register: oi5_unset_again
+        - name: "OI5: read the server"
+          smcavoy.lxd.lxd_server_info:
+          register: oi5_unset_server
+        - name: "OI5: ask LXD with the same tokens, with the default claim again"
+          ansible.builtin.uri: *oi5_login
+          loop:
+            - "{{ oi3_tokens.results[1].json.access_token }}"
+            - "{{ oi3_tokens.results[2].json.access_token }}"
+          register: oi5_after
+          retries: 3
+          delay: 2
+          until: oi5_after is not failed
+          no_log: true
+        - name: "OI5: log the answers of LXD without the tokens"
+          ansible.builtin.debug:
+            msg: >-
+              LXDTEST-FACT oidc claim key
+              default={{ oi5_default.results | map(attribute='status') | list }} {{ oi5_default.results[1].json.error | default('') | to_json }}
+              none={{ oi5_none.results | map(attribute='status') | list }}
+              after={{ oi5_after.results | map(attribute='status') | list }}
+        - name: "OI5: the module sets and removes the key, and LXD refuses a user without a verified email address only when the key is not none"
+          ansible.builtin.assert:
+            that:
+              - oi5_default.results | map(attribute='status') | list == [403, 403]
+              - "'Email must be verified' in oi5_default.results[0].json.error"
+              - oi5_check is changed
+              - oi5_check.config['oidc.email.verification_claim'] == 'none'
+              - "'oidc.email.verification_claim' not in oi5_check_server.server.config"
+              - oi5_set is changed
+              - oi5_set.config['oidc.email.verification_claim'] == 'none'
+              - oi5_again is not changed
+              - oi5_set_server.server.config['oidc.email.verification_claim'] == 'none'
+              - oi5_none.results | map(attribute='status') | list == [200, 200]
+              - oi5_none.results | map(attribute='json.metadata.auth_user_name') | list == [oi_email_unverified, oi_email_no_claim]
+              - oi_email_unverified in (oi5_identities.identities | map(attribute='id') | list)
+              - oi_email_no_claim in (oi5_identities.identities | map(attribute='id') | list)
+              - oi5_deleted.results | map(attribute='changed') | list == [true, true]
+              - oi5_unset_check is changed
+              - oi5_unset is changed
+              - oi5_unset_again is not changed
+              - "'oidc.email.verification_claim' not in oi5_unset_server.server.config"
+              - oi5_after.results | map(attribute='status') | list == [403, 403]
   always:
-    - name: Remove the OIDC identity
+    # LXD 6.10.3 and newer change the issuer only when no OIDC identity exists. So the identities go first.
+    - name: Remove the OIDC identities
       smcavoy.lxd.lxd_auth_identity:
         authentication_method: oidc
-        name: "{{ oi_email }}"
+        name: "{{ item }}"
         state: absent
+      loop: ["{{ oi_email }}", "{{ oi_email_unverified }}", "{{ oi_email_no_claim }}"]
       failed_when: false
     - name: Remove the mapping
       smcavoy.lxd.lxd_auth_identity_provider_group:
@@ -431,6 +596,11 @@
           oidc.issuer: "{{ oi_before.server.config['oidc.issuer'] | default(none) }}"
           oidc.client.id: "{{ oi_before.server.config['oidc.client.id'] | default(none) }}"
           oidc.groups.claim: "{{ oi_before.server.config['oidc.groups.claim'] | default(none) }}"
+    - name: Give the email verification claim key the value that it had before the test
+      smcavoy.lxd.lxd_server_config:
+        config:
+          oidc.email.verification_claim: "{{ oi_before.server.config['oidc.email.verification_claim'] | default(none) }}"
+      when: oi_has_claim_key | default(false)
     - name: Read the server
       smcavoy.lxd.lxd_server_info:
       register: oi_after

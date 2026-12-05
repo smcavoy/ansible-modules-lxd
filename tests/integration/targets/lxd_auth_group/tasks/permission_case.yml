@@ -1,0 +1,78 @@
+# Goal: a group gets a permission on one entity by fields, the fields and the URL form make no change after that, and LXD holds the expected URL.
+---
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Other targets include this file for an entity that only their fixture has, with these variables:
+#   pc_id      the case name in the task names, for example PT1.
+#   pc_group   the name of the group. The file creates and deletes it.
+#   pc_entity  the permission on the entity by fields: entity_type, entitlement, and the fields of the type.
+#   pc_url     the URL of the entity as LXD returns it.
+#   pc_project the project of the entity, when it has one. The group gets the view of the project too.
+# The module_defaults of the block that includes the file give the connection options.
+- name: "{{ pc_id }}: build the two forms of the permissions"
+  ansible.builtin.set_fact:
+    pc_by_fields: "{{ pc_view + [pc_entity] }}"
+    pc_by_url: "{{ pc_view + [{'entity_type': pc_entity.entity_type, 'url': pc_url, 'entitlement': pc_entity.entitlement}] }}"
+  vars:
+    pc_view: "{{ [{'entity_type': 'project', 'name': pc_project, 'entitlement': 'can_view'}] if pc_project | default('') else [] }}"
+- name: "{{ pc_id }}: check mode predicts the group with the permission by fields"
+  smcavoy.lxd.lxd_auth_group:
+    name: "{{ pc_group }}"
+    permissions: "{{ pc_by_fields }}"
+  check_mode: true
+  register: pc_check
+- name: "{{ pc_id }}: read the groups"
+  smcavoy.lxd.lxd_auth_info:
+    gather: [groups]
+  register: pc_check_server
+- name: "{{ pc_id }}: create the group with the permission by fields"
+  smcavoy.lxd.lxd_auth_group:
+    name: "{{ pc_group }}"
+    permissions: "{{ pc_by_fields }}"
+  register: pc_result
+- name: "{{ pc_id }}: the same permissions again: by fields, by URL, and in both forms in one list"
+  smcavoy.lxd.lxd_auth_group:
+    name: "{{ pc_group }}"
+    permissions: "{{ item }}"
+  loop:
+    - "{{ pc_by_fields }}"
+    - "{{ pc_by_url }}"
+    - "{{ pc_by_fields + pc_by_url }}"
+  loop_control:
+    index_var: pc_index
+    label: "form {{ pc_index }}"
+  register: pc_again
+- name: "{{ pc_id }}: read the groups"
+  smcavoy.lxd.lxd_auth_info:
+    gather: [groups]
+  register: pc_server
+- name: "{{ pc_id }}: delete the group"
+  smcavoy.lxd.lxd_auth_group:
+    name: "{{ pc_group }}"
+    state: absent
+  register: pc_deleted
+- name: "{{ pc_id }}: log the permission that LXD holds"
+  ansible.builtin.debug:
+    msg: "LXDTEST-FACT permission {{ pc_entity.entity_type }} {{ pc_held | map(attribute='url') | list | to_json }}"
+  vars:
+    pc_held: >-
+      {{ (pc_server.groups | selectattr('name', 'equalto', pc_group) | first).permissions
+      | selectattr('entity_type', 'equalto', pc_entity.entity_type) | list }}
+- name: "{{ pc_id }}: check mode makes no group, LXD holds the permission with the expected URL, and each form makes no change"
+  ansible.builtin.assert:
+    that:
+      - pc_check is changed
+      - pc_group not in (pc_check_server.groups | map(attribute='name') | list)
+      - pc_result is changed
+      - pc_result.group.permissions | length == pc_by_fields | length
+      - pc_held | length == 1
+      - pc_held[0].url == pc_url
+      - pc_held[0].entitlement == pc_entity.entitlement
+      - pc_again.results | map(attribute='changed') | list == [false, false, false]
+      - pc_deleted is changed
+  vars:
+    pc_held: >-
+      {{ (pc_server.groups | selectattr('name', 'equalto', pc_group) | first).permissions
+      | selectattr('entity_type', 'equalto', pc_entity.entity_type) | list }}

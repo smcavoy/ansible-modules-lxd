@@ -15,6 +15,7 @@ It serves what LXD 6.10 reads when a client logs in with an access token:
 
 The access tokens are random strings. LXD does not read an access token: it sends the token to /userinfo.
 USERS_FILE is JSON: {"<user>": {"password": "...", "email": "...", "email_verified": true, "name": "...", "groups": ["..."]}}.
+A user with "email_verified": null gets no email_verified claim.
 The provider listens on a free port of all addresses. The issuer URL has the address of this machine on the route
 to LXD_ADDRESS, so LXD must be able to open a connection to the machine that runs the tests.
 The provider stops by itself after LIFETIME seconds, so a test run that was killed leaves no process.
@@ -101,7 +102,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # address that is not verified.
             if entry.get("email"):
                 claims["email"] = entry["email"]
-                claims["email_verified"] = bool(entry.get("email_verified", True))
+                # null in the users file: the provider sends no email_verified claim, as some providers do.
+                if entry.get("email_verified", True) is not None:
+                    claims["email_verified"] = bool(entry.get("email_verified", True))
             self.reply(200, claims)
         else:
             self.reply(404, {"error": "not_found"})
