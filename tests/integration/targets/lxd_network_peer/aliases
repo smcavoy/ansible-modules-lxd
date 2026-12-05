@@ -4,3 +4,4 @@
 
 unsupported
 lxd/ovn
+needs/target/lxd_auth_group

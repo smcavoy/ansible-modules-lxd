@@ -279,6 +279,15 @@
           - i4_result is not changed
           - (i4_result.replicators | selectattr('project', 'eq', proj) | map(attribute='name') | list) == [rep]
 
+    - name: "PT3: a group gets a permission on the replicator"
+      ansible.builtin.include_tasks: "{{ role_path }}/../lxd_auth_group/tasks/permission_case.yml"
+      vars:
+        pc_id: PT3
+        pc_group: "t-{{ lxd_run_id }}-pt3"
+        pc_project: "{{ proj }}"
+        pc_entity: {entity_type: replicator, name: "{{ rep }}", project: "{{ proj }}", entitlement: can_view}
+        pc_url: "/1.0/replicators/{{ rep }}?project={{ proj }}"
+
     - name: Clear the replica mode of the project on A
       smcavoy.lxd.lxd_project:
         name: "{{ proj }}"

@@ -258,6 +258,14 @@
         names: "{{ links_b.json.metadata | map(attribute='name') | list }}"
         types: "{{ links_b.json.metadata | map(attribute='type') | list }}"
 
+    - name: "PT2: a group gets a permission on the cluster link"
+      ansible.builtin.include_tasks: "{{ role_path }}/../lxd_auth_group/tasks/permission_case.yml"
+      vars:
+        pc_id: PT2
+        pc_group: "t-{{ lxd_run_id }}-pt2"
+        pc_entity: {entity_type: cluster_link, name: "{{ on_a }}", entitlement: can_view}
+        pc_url: "/1.0/cluster/links/{{ on_a }}"
+
     - name: "C10: check mode predicts a delete on A"
       smcavoy.lxd.lxd_cluster_link:
         name: "{{ on_a }}"

@@ -197,6 +197,15 @@
         force: true
       loop: "{{ spread_names + compact_names }}"
 
+    - name: "PT1: a group gets a permission on the placement group"
+      ansible.builtin.include_tasks: "{{ role_path }}/../lxd_auth_group/tasks/permission_case.yml"
+      vars:
+        pc_id: PT1
+        pc_group: "t-{{ lxd_run_id }}-pt1"
+        pc_project: default
+        pc_entity: {entity_type: placement_group, name: "{{ spread }}", project: default, entitlement: can_view}
+        pc_url: "/1.0/placement-groups/{{ spread }}?project=default"
+
     - name: "C10: check mode predicts a delete"
       smcavoy.lxd.lxd_placement_group:
         name: "{{ spread }}"

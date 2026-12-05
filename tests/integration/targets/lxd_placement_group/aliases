@@ -4,3 +4,4 @@
 
 unsupported
 lxd/cluster
+needs/target/lxd_auth_group

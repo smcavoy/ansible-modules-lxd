@@ -4,3 +4,4 @@
 
 unsupported
 lxd/multicluster
+needs/target/lxd_auth_group
