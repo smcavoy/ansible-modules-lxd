@@ -752,3 +752,32 @@ releases:
     - small-fixes-032.yml
     - snapshot-restricted-certificate.yml
     release_date: '2026-12-13'
+  0.4.0:
+    changes:
+      breaking_changes:
+      - None.
+      bugfixes:
+      - all modules - ``timeout`` held for each socket read only, so a server that
+        sent a byte now and then could keep one request going for as long as it liked,
+        and the DNS lookup of the LXD host had no time limit at all. The lookup and
+        the whole answer of a request are now under ``timeout`` too. A download into
+        a file still ends only when no byte comes for ``timeout`` seconds, so a large
+        file on a slow link is not cut.
+      - lxd_image - a publish from an instance whose alias step failed (for example
+        on an alias of another image) could not converge. The next run published again,
+        and LXD refused that with "The image already exists". The module now takes
+        the image that LXD names, and finishes its settings and aliases.
+      minor_changes:
+      - lxd_operation_info - ``class`` takes a list of classes, as ``status`` takes
+        a list of statuses. One class as a string works as before.
+      release_summary: This release has one new feature and bug fixes. The ``class``
+        option of lxd_operation_info takes a list. A publish of an image from an instance
+        converges after a failed alias step. ``timeout`` now also limits the DNS lookup
+        of the LXD host and the whole answer of a request. No breaking change.
+    fragments:
+    - 0.4.0-no-breaking-changes.yml
+    - 0.4.0-summary.yml
+    - client-time-rule-trickle-dns.yml
+    - image-publish-converges.yml
+    - operation-info-class-list.yml
+    release_date: '2026-12-13'
