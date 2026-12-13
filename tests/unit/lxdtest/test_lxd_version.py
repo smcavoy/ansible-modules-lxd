@@ -36,17 +36,26 @@ def runner(monkeypatch: pytest.MonkeyPatch) -> t.Any:
     module = load("lxdtest_version_under_test")
     monkeypatch.setattr(module, "MIN_LXD_VERSION", "6.10.2")
     monkeypatch.setattr(module, "OLD_LXD", [])
+    monkeypatch.setattr(module, "NEWER_IN_CHANNEL", [])
     return module
 
 
 class SnapHost:
-    """A host LXD whose exec returns one line of C(snap list lxd): version, revision, channel."""
+    """A host LXD whose exec returns one line of C(snap list lxd) (version, revision, channel), and for C(snap info lxd)
+    the version and the revision of the channel (O(channel)), or a RunError when O(channel) is an exception."""
 
-    def __init__(self, line: str) -> None:
+    def __init__(self, line: str, channel: t.Any = "") -> None:
         self.line = line
+        self.channel = channel
         self.calls = 0
+        self.info_calls: list[str] = []
 
     def exec(self, instance: str, script: str, timeout: int = 0) -> str:
+        if "snap info lxd" in script:
+            self.info_calls.append(script)
+            if isinstance(self.channel, Exception):
+                raise self.channel
+            return self.channel
         assert "snap list lxd" in script
         self.calls += 1
         return self.line
@@ -107,3 +116,32 @@ def test_an_old_sandbox_fails_a_run_whose_tests_all_passed(runner, tmp_path, cap
     out = capsys.readouterr().out
     assert "ERROR sandbox sbx-test-2 runs LXD 6.10.1-f5c750d (snap revision 41228, channel 6/stable), which is older than 6.10.2" in out
     assert "every sandbox must run LXD 6.10.2 or newer" in out
+
+
+def test_a_newer_lxd_in_the_channel_is_a_notice_in_the_summary(runner, tmp_path, capsys):
+    """The image of the month has 6.10.2; the channel got 6.10.3. The run passes and says that it did not test 6.10.3."""
+    host = SnapHost("6.10.2-fa810fd 41487 6/candidate\n", channel="6.10.3-294ca4a (41632)\n")
+    runner.Sandbox(host, "sbx-test-1", "sandbox/test").check_lxd_version()
+    # Once per run: a second sandbox does not ask again.
+    runner.Sandbox(host, "sbx-test-2", "sandbox/test").check_lxd_version()
+    assert len(host.info_calls) == 1
+    assert "-v c=6/candidate:" in host.info_calls[0]
+    one_run = runner.Run(argparse.Namespace(collection=str(tmp_path), results=str(tmp_path / "results"), remote="test", project="test"))
+    test = runner.Test("target", "lxd_project", tmp_path / "lxd_project")
+    test.status = "pass"
+    assert one_run.report([test]) == 0
+    out = capsys.readouterr().out
+    assert (
+        "NOTICE the snap channel 6/candidate has LXD 6.10.3-294ca4a (snap revision 41632), newer than the sandbox image "
+        "(LXD 6.10.2-fa810fd, snap revision 41487)"
+    ) in out
+    assert "set LXD_CI_IMAGE_PERIOD to a new value" in out
+
+
+@pytest.mark.parametrize("channel", ["6.10.2-fa810fd (41487)\n", "6.10.1-f5c750d (41228)\n", "", "^ \n", "RunError"])
+def test_no_notice_when_the_channel_is_not_newer_or_cannot_be_read(runner, capsys, channel):
+    reply = runner.RunError("exec in sbx-test-1 failed: no network") if channel == "RunError" else channel
+    host = SnapHost("6.10.2-fa810fd 41487 6/candidate\n", channel=reply)
+    runner.Sandbox(host, "sbx-test-1", "sandbox/test").check_lxd_version()
+    assert runner.NEWER_IN_CHANNEL == []
+    assert "NOTICE" not in capsys.readouterr().out
