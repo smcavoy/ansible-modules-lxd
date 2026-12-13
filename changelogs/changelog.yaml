@@ -669,3 +669,86 @@ releases:
     - 0.3.1-wait-deadline.yml
     - bucket-target-hint.yml
     release_date: '2026-12-02'
+  0.3.2:
+    changes:
+      breaking_changes:
+      - None.
+      bugfixes:
+      - lxd_cluster - when the join had no time left before ``timeout``, the error
+        said that the connection broke after the ``PUT`` request was sent, and that
+        LXD could have applied the change. The module sent nothing then. The error
+        now says that no time was left and that the request was not sent.
+      - lxd_instance - with ``wait_for``, a read of the instance state that started
+        just before ``wait_timeout`` could hold the task for up to three times ``timeout``
+        more. Each read of the wait now shares its deadline, so the task ends at most
+        10 seconds after ``wait_timeout``. The pause between two reads also ends at
+        the deadline.
+      - lxd_instance_backup - each ``state`` failed with a restricted client certificate
+        (an entry of the trust store with ``restricted=true``). LXD 6.10 refuses each
+        direct read of an instance backup for such a certificate with HTTP 500 ``No
+        entitlements can be granted against entities of type "instance_backup"``,
+        also for a backup that does not exist, and the module read the backup first.
+        The module now reads the backup from the instance (``recursion=1``) after
+        that refusal. ``state=present`` creates the backup and a second run makes
+        no change, and ``state=absent`` makes no change for a backup that does not
+        exist. LXD also refuses the delete of an instance backup to such a certificate,
+        and LXD 6.10.1 refuses the download, so ``state=absent`` on a backup that
+        exists and a download to ``dest`` there fail with a message that names this
+        limit.
+      - lxd_instance_snapshot - each ``state`` failed with a restricted client certificate
+        (an entry of the trust store with ``restricted=true``). LXD 6.10 refuses each
+        direct read of an instance snapshot for such a certificate with HTTP 500 ``No
+        entitlements can be granted against entities of type "instance_snapshot"``,
+        also for a snapshot that does not exist, and the module read the snapshot
+        first. The module now reads the snapshot from the instance (``recursion=1``)
+        after that refusal. ``state=present`` creates the snapshot and a second run
+        makes no change, ``state=restored`` restores it, and ``state=absent`` makes
+        no change for a snapshot that does not exist. LXD also refuses the delete
+        and a change of the expiry of a snapshot to such a certificate, so ``state=absent``
+        on a snapshot that exists and another ``expires_at`` on a snapshot that exists
+        fail with a message that names this limit, without a request that LXD refuses
+        (https://github.com/smcavoy/ansible-modules-lxd/issues/20).
+      - lxd_server_config - in check mode, a change or a removal of ``oidc.issuer``
+        reported ``changed`` on LXD 6.10.3 while an OIDC identity existed, although
+        LXD refuses that change. On a server with that refusal (the API extension
+        ``oidc_email_verification_claim``), check mode now fails as the real run does,
+        and names the OIDC identities.
+      - lxd_storage_volume_backup - each ``state`` failed with a restricted client
+        certificate. LXD 6.10 refuses each read, delete, and download of a volume
+        backup for such a certificate with HTTP 500 ``No entitlements can be granted
+        against entities of type "storage_volume_backup"``, and lists no volume backup
+        for it. The module now sends the create after that refusal, and takes the
+        answer of LXD that the backup exists as no change, so ``state=present`` creates
+        the backup and a second run makes no change. In check mode the module cannot
+        tell whether the backup exists, so it predicts a create and warns. ``state=absent``
+        and a download to ``dest`` fail with a message that names the limit of LXD.
+      - lxd_storage_volume_snapshot - each ``state`` failed with a restricted client
+        certificate. LXD 6.10 refuses each direct read of a volume snapshot for such
+        a certificate with HTTP 500 ``No entitlements can be granted against entities
+        of type "storage_volume_snapshot"``, and the module read the snapshot first.
+        The module now finds the snapshot in the list of the custom volumes of the
+        pool after that refusal. ``state=present`` creates the snapshot and a second
+        run makes no change, ``state=restored`` restores it, and ``state=absent``
+        makes no change for a snapshot that does not exist. LXD also refuses the delete
+        and each change of a snapshot to such a certificate, so ``state=absent`` on
+        a snapshot that exists and another ``description`` on a snapshot that exists
+        fail with a message that names this limit. That list does not hold the expiry
+        of a snapshot, so with such a certificate ``expires_at`` on a snapshot that
+        exists gives a warning and no change, and the returned ``snapshot`` has no
+        ``expires_at`` (https://github.com/smcavoy/ansible-modules-lxd/issues/21).
+      - the ``User-Agent`` header of each request said ``smcavoy.lxd/0.1.0`` in every
+        release. It now has the version of the collection, and a unit test keeps it
+        equal to the version in ``galaxy.yml``.
+      release_summary: This release has bug fixes. The snapshot and backup modules
+        work with a restricted client certificate, within the limits of LXD. lxd_instance
+        keeps wait_for within wait_timeout, check mode of lxd_server_config predicts
+        the oidc.issuer refusal of LXD 6.10.3, a join with no time left no longer
+        says that it sent a request, and the User-Agent has the version of the collection.
+        The integration tests run on LXD 6.10.3. No breaking change.
+    fragments:
+    - 0.3.2-no-breaking-changes.yml
+    - 0.3.2-summary.yml
+    - backup-restricted-certificate.yml
+    - small-fixes-032.yml
+    - snapshot-restricted-certificate.yml
+    release_date: '2026-12-13'
