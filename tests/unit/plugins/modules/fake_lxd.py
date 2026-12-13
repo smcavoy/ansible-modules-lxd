@@ -741,6 +741,14 @@ class FakeLXD:
         cause = f'No entitlements can be granted against entities of type "{entity_type}"'
         return self.error(500, f'{start} for entity type "{entity_type}" and entitlement "{entitlement}": {cause}')
 
+    def failed_operation(self, err: str, project: str | None) -> LXDResponse:
+        """Answer a write with an operation that fails with O(err)."""
+        op_id = f"fail{len(self.operations) + 1}"
+        self.operations[op_id] = None
+        self.add_operation({"id": op_id, "class": "task", "status": "Failure", "status_code": 400, "metadata": {}, "err": err}, project or "default")
+        answer = {"type": "async", "status": "Operation created", "status_code": 100, "operation": f"/1.0/operations/{op_id}", "metadata": {}}
+        return LXDResponse(202, {}, json.dumps(answer).encode())
+
     def duplicate_backup(self, parts: list[str], project: str | None, body: dict[str, t.Any]) -> LXDResponse:
         """Answer the create of a backup that exists, as LXD 6.10 does: an operation that fails with this text."""
         if len(parts) == 5:
@@ -964,6 +972,9 @@ class FakeLXD:
         if body is not None:
             fingerprint = hashlib.sha256(json.dumps(body["source"], sort_keys=True).encode()).hexdigest()
             public = bool(body.get("public"))
+            if body["source"].get("type") in ("instance", "snapshot") and self.get(f"/1.0/images/{fingerprint}", project) is not None:
+                # As LXD 6.10: a publish of an instance that did not change gives the same image, and the operation fails.
+                return self.failed_operation(f"The image already exists: {fingerprint}", project)
         else:
             content = data.read() if hasattr(data, "read") else bytes(data or b"")
             self.image_uploads.append((headers.get("Content-Type", ""), content))
