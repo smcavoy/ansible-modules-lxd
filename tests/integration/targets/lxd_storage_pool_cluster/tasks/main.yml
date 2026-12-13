@@ -20,6 +20,7 @@
   vars:
     pool: "t-{{ lxd_run_id }}-cpool"
     perm_vol: "t-{{ lxd_run_id }}-pvol"
+    state_vol: "t-{{ lxd_run_id }}-svol"
     pending_pool: "t-{{ lxd_run_id }}-ppend"
     errored_pool: "t-{{ lxd_run_id }}-perr"
   block:
@@ -123,6 +124,54 @@
         target: "{{ lxd_members[0] }}"
         state: absent
 
+    # VI1: the state of a local volume comes from the member that holds it, not from the member that the task names.
+    - name: "VI1: make a volume on the second member"
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ pool }}"
+        name: "{{ state_vol }}"
+        target: "{{ lxd_members[1] }}"
+
+    - name: "VI1: read the volume with its state, without target"
+      smcavoy.lxd.lxd_storage_volume_info:
+        pool: "{{ pool }}"
+        name: "{{ state_vol }}"
+        include_state: true
+      register: vi1_any
+
+    - name: "VI1: read the volume with its state through the first member"
+      smcavoy.lxd.lxd_storage_volume_info:
+        pool: "{{ pool }}"
+        name: "{{ state_vol }}"
+        include_state: true
+        target: "{{ lxd_members[0] }}"
+      register: vi1_first
+
+    - name: "VI1: read the state from the second member with the API"
+      ansible.builtin.uri:
+        url: "{{ lxd_url }}/1.0/storage-pools/{{ pool }}/volumes/custom/{{ state_vol }}/state?project=default&target={{ lxd_members[1] }}"
+      register: vi1_server
+      retries: 3
+      delay: 2
+      until: vi1_server is not failed
+
+    - name: "VI1: the module reads the state from the member of the volume"
+      ansible.builtin.assert:
+        that:
+          - vi1_server.status == 200
+          - vi1_any.storage_volumes | length == 1
+          - vi1_any.storage_volumes[0].location == lxd_members[1]
+          - vi1_any.storage_volumes[0].state is mapping
+          - vi1_any.storage_volumes[0].state.usage is defined
+          - vi1_first is not failed
+          - vi1_first.storage_volumes | map(attribute='state') | select('none') | list == []
+
+    - name: "VI1: delete the volume"
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ pool }}"
+        name: "{{ state_vol }}"
+        target: "{{ lxd_members[1] }}"
+        state: absent
+
     - name: "S8: delete the pool"
       smcavoy.lxd.lxd_storage_pool:
         name: "{{ pool }}"
@@ -188,12 +237,15 @@
           - "'has the status Errored' in s10_result.msg"
           - s10_absent is changed
   always:
-    - name: Remove the volume of the permission case
+    - name: Remove the volumes of the permission case and of VI1
       smcavoy.lxd.lxd_storage_volume:
         pool: "{{ pool }}"
-        name: "{{ perm_vol }}"
-        target: "{{ lxd_members[0] }}"
+        name: "{{ item.0 }}"
+        target: "{{ item.1 }}"
         state: absent
+      loop:
+        - ["{{ perm_vol }}", "{{ lxd_members[0] }}"]
+        - ["{{ state_vol }}", "{{ lxd_members[1] }}"]
       failed_when: false
     - name: Remove the test pools
       smcavoy.lxd.lxd_storage_pool:
