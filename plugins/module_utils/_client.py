@@ -26,7 +26,7 @@ from ansible.module_utils.common.text.converters import to_native, to_text
 from ansible.module_utils.urls import UnixHTTPConnection, make_context
 
 # The version in the User-Agent header. It must be the version of galaxy.yml: a unit test compares them.
-COLLECTION_VERSION = "0.3.1"
+COLLECTION_VERSION = "0.3.2"
 DEFAULT_SOCKETS = (
     "/var/snap/lxd/common/lxd/unix.socket",
     "/var/lib/lxd/unix.socket",
