@@ -116,7 +116,7 @@ def test_an_answer_in_pieces_inside_the_timeout_is_read_whole(unix_server):
     def pieces(conn):
         conn.sendall(head(len(BODY)))
         for start in range(0, len(BODY), 16):
-            conn.sendall(BODY[start:start + 16])
+            conn.sendall(BODY[start : start + 16])
             pause(0.01)
 
     client, _server = unix_server(pieces)

@@ -53,5 +53,14 @@ def test_names_with_shell_characters_stay_single_arguments(tmp_path: Path) -> No
 def test_options_keep_their_order() -> None:
     script = ci.suite_script("/b", ["--slots", "4", "--image", "lxdtest/sandbox-x", "--targets-only"], [])
     assert run_args(script) == [
-        "python3", "tests/lxd/lxdtest", "run", "--collection", "/b/src", "--slots", "4", "--image", "lxdtest/sandbox-x", "--targets-only",
+        "python3",
+        "tests/lxd/lxdtest",
+        "run",
+        "--collection",
+        "/b/src",
+        "--slots",
+        "4",
+        "--image",
+        "lxdtest/sandbox-x",
+        "--targets-only",
     ]
