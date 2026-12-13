@@ -129,6 +129,8 @@ class FakeLXD:
         # 6.10.3 refuse each read, PUT, PATCH, DELETE and rename of an instance snapshot or a volume snapshot for it, and
         # the list of the snapshots.
         self.restricted_certificate = False
+        # LXD 6.10.1 refuses the download of an instance backup to a restricted client certificate; 6.10.3 sends it.
+        self.refuse_instance_backup_export = False
         # Auth: the identity of the caller and the permissions that the server lists.
         self.current_identity: dict[str, t.Any] = {"authentication_method": "tls", "type": "Client certificate", "name": "unit", "groups": []}
         self.permissions: list[dict[str, t.Any]] = []
@@ -259,6 +261,21 @@ class FakeLXD:
                 return denied
         if len(parts) in (8, 9) and parts[2] == "storage-pools" and parts[4] == "volumes" and parts[7] == "snapshots" and self.restricted_certificate:
             denied = self.no_entitlements("storage_volume_snapshot", method, one=len(parts) == 9)
+            if denied is not None:
+                return denied
+        if method == "POST" and parts[-1] == "backups" and len(parts) in (5, 8) and self.get(f"{path}/{(body or {}).get('name')}", project) is not None:
+            return self.duplicate_backup(parts, project, body or {})
+        if len(parts) in (5, 6, 7) and parts[2] == "instances" and parts[4] == "backups" and self.restricted_certificate:
+            export = len(parts) == 7 and parts[6] == "export"
+            if not export or self.refuse_instance_backup_export:
+                # LXD checks the delete of an instance backup as can_edit.
+                denied = self.no_entitlements("instance_backup", method, one=len(parts) > 5, delete="can_edit")
+                if denied is not None:
+                    return denied
+        if len(parts) in (8, 9, 10) and parts[2] == "storage-pools" and parts[4] == "volumes" and parts[7] == "backups" and self.restricted_certificate:
+            # LXD checks the download of a volume backup as can_edit.
+            method_seen = "PUT" if len(parts) == 10 and parts[9] == "export" else method
+            denied = self.no_entitlements("storage_volume_backup", method_seen, one=len(parts) > 8)
             if denied is not None:
                 return denied
         if len(parts) == 6 and parts[2] == "storage-pools" and parts[4] == "volumes" and method == "GET":
@@ -702,7 +719,7 @@ class FakeLXD:
 
     ACTIONS = {"start": "Running", "stop": "Stopped", "restart": "Running", "freeze": "Frozen", "unfreeze": "Running"}
 
-    def no_entitlements(self, entity_type: str, method: str, one: bool) -> LXDResponse | None:
+    def no_entitlements(self, entity_type: str, method: str, one: bool, delete: str = "can_delete") -> LXDResponse | None:
         """Answer a restricted client certificate as LXD 6.10.3 does for an entity type that has no permission, or None.
 
         LXD checks the create (a POST to the collection) against the parent, so that request passes. Each other request
@@ -710,20 +727,33 @@ class FakeLXD:
         """
         if method == "POST" and not one:
             return None
-        entitlement = {"GET": "can_view", "HEAD": "can_view", "DELETE": "can_delete"}.get(method, "can_edit")
+        entitlement = {"GET": "can_view", "HEAD": "can_view", "DELETE": delete}.get(method, "can_edit")
         start = "Cannot check permissions" if one else "Cannot get a permission checker"
         cause = f'No entitlements can be granted against entities of type "{entity_type}"'
         return self.error(500, f'{start} for entity type "{entity_type}" and entitlement "{entitlement}": {cause}')
 
-    def instance_full(self, path: str, project: str | None) -> LXDResponse:
-        """Answer GET /1.0/instances/<name>?recursion=1: the instance with its snapshots.
+    def duplicate_backup(self, parts: list[str], project: str | None, body: dict[str, t.Any]) -> LXDResponse:
+        """Answer the create of a backup that exists, as LXD 6.10 does: an operation that fails with this text."""
+        if len(parts) == 5:
+            err = f'Create backup: Failed creating instance backup record: Backup for instance "{parts[3]}/{body["name"]}" already exists'
+        else:
+            err = f'Create volume backup: Failed creating storage volume backup record: Backup for storage volume "{parts[6]}/{body["name"]}" already exists'
+        op_id = f"dup{len(self.operations) + 1}"
+        self.operations[op_id] = None
+        self.add_operation({"id": op_id, "class": "task", "status": "Failure", "status_code": 400, "metadata": {}, "err": err}, project or "default")
+        answer = {"type": "async", "status": "Operation created", "status_code": 100, "operation": f"/1.0/operations/{op_id}", "metadata": {}}
+        return LXDResponse(202, {}, json.dumps(answer).encode())
 
-        As LXD 6.10.3: null when the instance has no snapshot, and each snapshot with the size -1. A restricted client
-        certificate gets the same answer. LXD also adds the backups and the state, which no module reads from here.
+    def instance_full(self, path: str, project: str | None) -> LXDResponse:
+        """Answer GET /1.0/instances/<name>?recursion=1: the instance with its snapshots and backups.
+
+        As LXD 6.10.3: null when the instance has no snapshot or no backup, and each snapshot with the size -1. A
+        restricted client certificate gets the same answer. LXD also adds the state, which no module reads from here.
         """
         inst = self.get(path, project) or {}
         snapshots = [dict(snapshot, size=-1) for _p, snapshot in self.children(f"{path}/snapshots", project)]
-        return self.sync(dict(inst, snapshots=snapshots or None), headers={"ETag": self.etag(inst)})
+        backups = [backup for _p, backup in self.children(f"{path}/backups", project)]
+        return self.sync(dict(inst, snapshots=snapshots or None, backups=backups or None), headers={"ETag": self.etag(inst)})
 
     def list_volumes(self, path: str, query: dict[str, str], project: str | None) -> LXDResponse:
         """Answer GET /1.0/storage-pools/<pool>/volumes/<type>: the volumes of one type with their snapshots.

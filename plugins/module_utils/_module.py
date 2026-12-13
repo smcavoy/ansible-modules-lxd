@@ -57,7 +57,7 @@ def connection_argument_spec() -> ArgumentSpecMutT:
     }
 
 
-def _already_exists(exc: LXDClientError) -> bool:
+def already_exists(exc: LXDClientError) -> bool:
     """Tell whether LXD refused a create because the object exists.
 
     LXD says so with HTTP 409 or 400 on the request, or in the error of a failed operation.
@@ -209,7 +209,7 @@ class LXDModule:
             try:
                 return func()
             except LXDClientError as exc:
-                if not (exc.status == 412 or _already_exists(exc)):
+                if not (exc.status == 412 or already_exists(exc)):
                     raise
                 return func()
         except LXDClientError as exc:

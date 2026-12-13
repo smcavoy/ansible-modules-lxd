@@ -87,7 +87,13 @@ options:
 notes:
   - The module writes the backup to O(dest) in chunks. The backup does not have to fit in memory.
   - The module does not compare the size of O(dest) with the backup. LXD does not give the size or a checksum of a backup.
+  - With a restricted client certificate (an entry of the trust store with C(restricted=true)), LXD 6.10 refuses each
+    read, delete, and download of a volume backup, and lists no volume backup. The module then sends the create, and
+    takes the answer of LXD that the backup exists as no change. RV(backup) then holds only C(name).
+  - With such a certificate, check mode cannot tell whether the backup exists and predicts a create, with a warning.
+    O(state=absent) and a download to O(dest) fail with a message that names the limit of LXD.
 seealso:
+  - module: smcavoy.lxd.lxd_trust_certificate
   - module: smcavoy.lxd.lxd_storage_volume
   - module: smcavoy.lxd.lxd_storage_volume_snapshot
   - module: smcavoy.lxd.lxd_instance_backup
@@ -166,7 +172,7 @@ def main() -> None:
     params = mod.params
     parent = api_path("storage-pools", params["pool"], "volumes", "custom", params["volume"])
     label = f"volume {params['volume']} in pool {params['pool']}"
-    backup = Backup(mod, parent, "volume_only", label, mod.query(target=params["target"]))
+    backup = Backup(mod, parent, "volume_only", label, mod.query(target=params["target"]), "storage_volume_backup", listed=False)
     if params["state"] == "present":
         mod.run(backup.present)
     else:

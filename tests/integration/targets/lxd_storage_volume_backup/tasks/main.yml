@@ -1,4 +1,4 @@
-# Goal: lxd_storage_volume_backup creates, downloads, and deletes volume backups idempotently, and the file imports as a new volume.
+# Goal: lxd_storage_volume_backup creates, downloads, and deletes volume backups idempotently, the file imports as a new volume; restricted certificate case.
 ---
 # Copyright (c) 2026, Sean McAvoy
 # GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
@@ -204,3 +204,6 @@
         path: "{{ bak_dir.path }}"
         state: absent
       when: bak_dir.path is defined
+
+- name: Run the tests with a restricted client certificate
+  ansible.builtin.include_tasks: restricted.yml

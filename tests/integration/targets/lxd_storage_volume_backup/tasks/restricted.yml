@@ -1,0 +1,207 @@
+---
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# LXD 6.10 refuses each read, delete, and download of a volume backup for a restricted client certificate, and lists
+# none. With such a certificate the module creates the backup, takes "already exists" as no change, and names the limit.
+- name: Run the lxd_storage_volume_backup tests with a restricted client certificate
+  module_defaults:
+    group/smcavoy.lxd.lxd:
+      url: "{{ lxd_url }}"
+      client_cert: "{{ lxd_client_cert }}"
+      client_key: "{{ lxd_client_key }}"
+      server_cert: "{{ lxd_server_cert }}"
+    ansible.builtin.uri:
+      client_cert: "{{ lxd_client_cert }}"
+      client_key: "{{ lxd_client_key }}"
+      ca_path: "{{ lxd_server_cert }}"
+      body_format: json
+      status_code: [200, 404]
+  vars:
+    rv_project: "t-{{ lxd_run_id }}-rvb"
+    rv_vol: "t-{{ lxd_run_id }}-rvbvol"
+    rv_backups: "{{ lxd_url }}/1.0/storage-pools/{{ lxd_pool }}/volumes/custom/{{ rv_vol }}/backups"
+    rv_cert: "{{ rv_dir.path }}/client.crt"
+    rv_key: "{{ rv_dir.path }}/client.key"
+    rv_limit: "LXD refuses each read, delete, and download of a volume backup for a restricted client certificate"
+  block:
+    - name: "RVB: make a folder for the restricted client certificate and the download"
+      ansible.builtin.tempfile:
+        state: directory
+      register: rv_dir
+
+    - name: "RVB: make the restricted client certificate"
+      ansible.builtin.command:
+        argv: [openssl, req, -x509, -newkey, ec, -pkeyopt, "ec_paramgen_curve:secp384r1", -nodes, -days, "1",
+               -subj, "/CN={{ rv_vol }}", -keyout, "{{ rv_key }}", -out, "{{ rv_cert }}"]
+      changed_when: true
+
+    - name: "RVB: make a project with its own volumes"
+      smcavoy.lxd.lxd_project:
+        name: "{{ rv_project }}"
+        config:
+          features.images: "false"
+          features.profiles: "false"
+          features.storage.volumes: "true"
+
+    - name: "RVB: trust the certificate, restricted to the project"
+      smcavoy.lxd.lxd_trust_certificate:
+        certificate: "{{ lookup('ansible.builtin.file', rv_cert) }}"
+        name: "{{ rv_vol }}"
+        restricted: true
+        projects: ["{{ rv_project }}"]
+
+    - name: "RVB: create the volume in the project"
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ lxd_pool }}"
+        name: "{{ rv_vol }}"
+        project: "{{ rv_project }}"
+
+    - name: "RVB0: read a backup directly with the restricted certificate"
+      ansible.builtin.uri:
+        url: "{{ rv_backups }}/rv1?project={{ rv_project }}"
+        client_cert: "{{ rv_cert }}"
+        client_key: "{{ rv_key }}"
+        status_code: [500]
+      register: rv0_direct
+      retries: 3
+      delay: 2
+      until: rv0_direct is not failed
+
+    - name: "RVB0: LXD refuses the read with the answer that the module handles"
+      ansible.builtin.assert:
+        that:
+          - "'No entitlements can be granted against entities of type \"storage_volume_backup\"' in rv0_direct.json.error"
+        fail_msg: >-
+          LXD changed its answer for a restricted client certificate, so the cases below no longer test the refusal:
+          {{ rv0_direct.json | default(rv0_direct) }}
+
+    - name: "RVB1 to RVB5: run the module with the restricted certificate"
+      module_defaults:
+        group/smcavoy.lxd.lxd:
+          url: "{{ lxd_url }}"
+          client_cert: "{{ rv_cert }}"
+          client_key: "{{ rv_key }}"
+          server_cert: "{{ lxd_server_cert }}"
+          project: "{{ rv_project }}"
+      block:
+        - name: "RVB1: check mode predicts a create"
+          smcavoy.lxd.lxd_storage_volume_backup:
+            pool: "{{ lxd_pool }}"
+            volume: "{{ rv_vol }}"
+            name: rv1
+          check_mode: true
+          register: rv1_check
+
+        - name: "RVB1: read the server after check mode"
+          ansible.builtin.uri:
+            url: "{{ rv_backups }}/rv1?project={{ rv_project }}"
+          register: rv1_check_server
+          retries: 3
+          delay: 2
+          until: rv1_check_server is not failed
+
+        - name: "RVB1: create the backup with an expiry"
+          smcavoy.lxd.lxd_storage_volume_backup:
+            pool: "{{ lxd_pool }}"
+            volume: "{{ rv_vol }}"
+            name: rv1
+            volume_only: true
+            expires_at: "2099-01-01T00:00:00Z"
+          register: rv1_result
+
+        - name: "RVB1: run RVB1 again"
+          smcavoy.lxd.lxd_storage_volume_backup:
+            pool: "{{ lxd_pool }}"
+            volume: "{{ rv_vol }}"
+            name: rv1
+          register: rv1_again
+
+        - name: "RVB2: check mode with the backup that exists"
+          smcavoy.lxd.lxd_storage_volume_backup:
+            pool: "{{ lxd_pool }}"
+            volume: "{{ rv_vol }}"
+            name: rv1
+          check_mode: true
+          register: rv2_check
+
+        - name: "RVB3: download the backup"
+          smcavoy.lxd.lxd_storage_volume_backup:
+            pool: "{{ lxd_pool }}"
+            volume: "{{ rv_vol }}"
+            name: rv1
+            dest: "{{ rv_dir.path }}/rv1.tar.gz"
+          register: rv3_result
+          ignore_errors: true
+
+        - name: "RVB4: delete the backup"
+          smcavoy.lxd.lxd_storage_volume_backup:
+            pool: "{{ lxd_pool }}"
+            volume: "{{ rv_vol }}"
+            name: rv1
+            state: absent
+          register: rv4_result
+          ignore_errors: true
+
+    - name: "RVB: read the backups"
+      ansible.builtin.uri:
+        url: "{{ rv_backups }}?project={{ rv_project }}&recursion=1"
+      register: rv_server
+      retries: 3
+      delay: 2
+      until: rv_server is not failed
+
+    - name: "RVB: find the download"
+      ansible.builtin.stat:
+        path: "{{ rv_dir.path }}/rv1.tar.gz"
+      register: rv3_file
+
+    - name: "RVB1 to RVB4: create, a second run, and the limit of LXD for a download and a delete"
+      ansible.builtin.assert:
+        that:
+          - rv1_check is changed
+          - rv1_check.warnings | default([]) | select('search', 'check mode cannot tell') | list | length == 1
+          - rv1_check_server.status == 404
+          - rv1_result is changed
+          - rv1_result.backup.name == 'rv1'
+          - rv1_again is not changed
+          - rv1_again.backup == dict(name='rv1')
+          - rv2_check is changed
+          - rv_server.json.metadata | map(attribute='name') | list == ['rv1']
+          - (rv_server.json.metadata | first).volume_only
+          - (rv_server.json.metadata | first).expires_at.startswith('2099-01-01')
+          - rv3_result is failed
+          - "'Cannot download backup rv1' in rv3_result.msg"
+          - not rv3_file.stat.exists
+          - rv4_result is failed
+          - "'Cannot delete backup rv1' in rv4_result.msg"
+          - rv_limit in rv4_result.msg
+        fail_msg: "backups: {{ rv_server.json.metadata | default(none) | to_json }}"
+  always:
+    - name: "RVB: remove the volume"
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ lxd_pool }}"
+        name: "{{ rv_vol }}"
+        project: "{{ rv_project }}"
+        state: absent
+      failed_when: false
+
+    - name: "RVB: remove the trust entry"
+      smcavoy.lxd.lxd_trust_certificate:
+        certificate: "{{ lookup('ansible.builtin.file', rv_cert) }}"
+        state: absent
+      when: rv_dir.path is defined
+      failed_when: false
+
+    - name: "RVB: remove the project"
+      smcavoy.lxd.lxd_project:
+        name: "{{ rv_project }}"
+        state: absent
+      failed_when: false
+
+    - name: "RVB: remove the folder"
+      ansible.builtin.file:
+        path: "{{ rv_dir.path }}"
+        state: absent
+      when: rv_dir.path is defined
