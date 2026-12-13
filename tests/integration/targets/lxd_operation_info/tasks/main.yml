@@ -1,4 +1,4 @@
-# Goal: lxd_operation_info lists operations, reads one by ID, filters by class, and hides token secrets.
+# Goal: lxd_operation_info lists operations, reads one by ID, filters by one class or a list of classes, and hides token secrets.
 ---
 # Copyright (c) 2026, Sean McAvoy
 # GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
@@ -48,6 +48,14 @@
           - Running
       register: op2_tasks
 
+    - name: "OP3: operations of the classes token and task, as a list"
+      smcavoy.lxd.lxd_operation_info:
+        all_projects: true
+        class:
+          - token
+          - task
+      register: op3_classes
+
     - name: "I2: log the token operation without secrets"
       ansible.builtin.debug:
         msg: "LXDTEST-FACT token-operation {{ i2_result.operations | to_json }}"
@@ -66,6 +74,8 @@
           - i4_result.operations | rejectattr('class', 'eq', 'token') | list == []
           - i4_result.operations | map(attribute='metadata') | selectattr('secret', 'defined') | list == []
           - op2_tasks.operations | rejectattr('class', 'eq', 'task') | list == []
+          - token.operation in (op3_classes.operations | map(attribute='id') | list)
+          - op3_classes.operations | rejectattr('class', 'in', ['token', 'task']) | list == []
   always:
     - name: Revoke the token
       smcavoy.lxd.lxd_trust_token:
