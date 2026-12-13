@@ -1,0 +1,296 @@
+---
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# LXD 6.10.2 and 6.10.3 refuse each direct read, change, and delete of a volume snapshot for a restricted client
+# certificate. With such a certificate the module creates and restores a snapshot, and names the limit of LXD for the rest.
+- name: Run the lxd_storage_volume_snapshot tests with a restricted client certificate
+  module_defaults:
+    group/smcavoy.lxd.lxd:
+      url: "{{ lxd_url }}"
+      client_cert: "{{ lxd_client_cert }}"
+      client_key: "{{ lxd_client_key }}"
+      server_cert: "{{ lxd_server_cert }}"
+    ansible.builtin.uri:
+      client_cert: "{{ lxd_client_cert }}"
+      client_key: "{{ lxd_client_key }}"
+      ca_path: "{{ lxd_server_cert }}"
+      body_format: json
+      status_code: [200, 202, 404]
+  vars:
+    rs_project: "t-{{ lxd_run_id }}-vrs"
+    rs_vol: "t-{{ lxd_run_id }}-vrsvol"
+    rs_ct: "t-{{ lxd_run_id }}-vrsct"
+    rs_snaps: "{{ lxd_url }}/1.0/storage-pools/{{ lxd_pool }}/volumes/custom/{{ rs_vol }}/snapshots"
+    rs_cert: "{{ rs_dir.path }}/client.crt"
+    rs_key: "{{ rs_dir.path }}/client.key"
+    rs_limit: "LXD refuses each direct read, change, and delete of a volume snapshot for a restricted client certificate."
+  block:
+    - name: "VRS: make a folder for the restricted client certificate"
+      ansible.builtin.tempfile:
+        state: directory
+      register: rs_dir
+
+    - name: "VRS: make the restricted client certificate"
+      ansible.builtin.command:
+        argv: [openssl, req, -x509, -newkey, ec, -pkeyopt, "ec_paramgen_curve:secp384r1", -nodes, -days, "1",
+               -subj, "/CN={{ rs_ct }}", -keyout, "{{ rs_key }}", -out, "{{ rs_cert }}"]
+      changed_when: true
+
+    - name: "VRS: make a project with its own volumes, and the images and the profiles of the default project"
+      smcavoy.lxd.lxd_project:
+        name: "{{ rs_project }}"
+        config:
+          features.images: "false"
+          features.profiles: "false"
+          features.storage.volumes: "true"
+
+    - name: "VRS: trust the certificate, restricted to the project"
+      smcavoy.lxd.lxd_trust_certificate:
+        certificate: "{{ lookup('ansible.builtin.file', rs_cert) }}"
+        name: "{{ rs_ct }}"
+        restricted: true
+        projects: ["{{ rs_project }}"]
+
+    - name: "VRS: create the volume in the project"
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ lxd_pool }}"
+        name: "{{ rs_vol }}"
+        project: "{{ rs_project }}"
+
+    - name: "VRS: start a container that uses the volume"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ rs_ct }}"
+        project: "{{ rs_project }}"
+        source:
+          image: "{{ lxd_image_ct }}"
+        devices:
+          data:
+            type: disk
+            pool: "{{ lxd_pool }}"
+            source: "{{ rs_vol }}"
+            path: /data
+
+    - name: "VRS: write a marker file on the volume"
+      smcavoy.lxd.lxd_instance_file:
+        instance: "{{ rs_ct }}"
+        project: "{{ rs_project }}"
+        path: /data/marker
+        content: "before\n"
+
+    - name: "VRS0: read a snapshot directly with the restricted certificate"
+      ansible.builtin.uri:
+        url: "{{ rs_snaps }}/rs1?project={{ rs_project }}"
+        client_cert: "{{ rs_cert }}"
+        client_key: "{{ rs_key }}"
+        status_code: [500]
+      register: rs0_direct
+      retries: 3
+      delay: 2
+      until: rs0_direct is not failed
+
+    - name: "VRS0: LXD refuses the read with the answer that the module handles"
+      ansible.builtin.assert:
+        that:
+          - "'No entitlements can be granted against entities of type \"storage_volume_snapshot\"' in rs0_direct.json.error"
+        fail_msg: >-
+          LXD changed its answer for a restricted client certificate, so the cases below no longer test the refusal:
+          {{ rs0_direct.json | default(rs0_direct) }}
+
+    - name: "VRS1 to VRS6: run the module with the restricted certificate"
+      module_defaults:
+        group/smcavoy.lxd.lxd:
+          url: "{{ lxd_url }}"
+          client_cert: "{{ rs_cert }}"
+          client_key: "{{ rs_key }}"
+          server_cert: "{{ lxd_server_cert }}"
+          project: "{{ rs_project }}"
+      block:
+        - name: "VRS1: check mode predicts a create"
+          smcavoy.lxd.lxd_storage_volume_snapshot:
+            pool: "{{ lxd_pool }}"
+            volume: "{{ rs_vol }}"
+            name: rs1
+          check_mode: true
+          register: rs1_check
+
+        - name: "VRS1: read the server after check mode"
+          ansible.builtin.uri:
+            url: "{{ rs_snaps }}/rs1?project={{ rs_project }}"
+          register: rs1_check_server
+          retries: 3
+          delay: 2
+          until: rs1_check_server is not failed
+
+        - name: "VRS1: create the snapshot with a description and an expiry"
+          smcavoy.lxd.lxd_storage_volume_snapshot:
+            pool: "{{ lxd_pool }}"
+            volume: "{{ rs_vol }}"
+            name: rs1
+            description: restricted
+            expires_at: "2099-01-01T00:00:00Z"
+          register: rs1_result
+
+        - name: "VRS1: run VRS1 again"
+          smcavoy.lxd.lxd_storage_volume_snapshot:
+            pool: "{{ lxd_pool }}"
+            volume: "{{ rs_vol }}"
+            name: rs1
+            description: restricted
+          register: rs1_again
+
+        - name: "VRS2: another expiry on the existing snapshot"
+          smcavoy.lxd.lxd_storage_volume_snapshot:
+            pool: "{{ lxd_pool }}"
+            volume: "{{ rs_vol }}"
+            name: rs1
+            expires_at: "2098-01-01T00:00:00Z"
+          register: rs2_expiry
+
+        - name: "VRS2: another description on the existing snapshot"
+          smcavoy.lxd.lxd_storage_volume_snapshot:
+            pool: "{{ lxd_pool }}"
+            volume: "{{ rs_vol }}"
+            name: rs1
+            description: changed
+          register: rs2_change
+          ignore_errors: true
+
+        - name: "VRS4: delete the snapshot"
+          smcavoy.lxd.lxd_storage_volume_snapshot:
+            pool: "{{ lxd_pool }}"
+            volume: "{{ rs_vol }}"
+            name: rs1
+            state: absent
+          register: rs4_result
+          ignore_errors: true
+
+        - name: "VRS5: delete a snapshot that does not exist"
+          smcavoy.lxd.lxd_storage_volume_snapshot:
+            pool: "{{ lxd_pool }}"
+            volume: "{{ rs_vol }}"
+            name: missing
+            state: absent
+          register: rs5_result
+
+        - name: "VRS6: restore a snapshot that does not exist"
+          smcavoy.lxd.lxd_storage_volume_snapshot:
+            pool: "{{ lxd_pool }}"
+            volume: "{{ rs_vol }}"
+            name: missing
+            state: restored
+          register: rs6_result
+          ignore_errors: true
+
+    - name: "VRS3: delete the marker file"
+      smcavoy.lxd.lxd_instance_file:
+        instance: "{{ rs_ct }}"
+        project: "{{ rs_project }}"
+        path: /data/marker
+        state: absent
+
+    # Most drivers cannot restore a volume that a running instance uses.
+    - name: "VRS3: stop the container"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ rs_ct }}"
+        project: "{{ rs_project }}"
+        state: stopped
+        force: true
+
+    - name: "VRS3: restore the volume with the restricted certificate"
+      smcavoy.lxd.lxd_storage_volume_snapshot:
+        pool: "{{ lxd_pool }}"
+        volume: "{{ rs_vol }}"
+        name: rs1
+        state: restored
+        project: "{{ rs_project }}"
+        client_cert: "{{ rs_cert }}"
+        client_key: "{{ rs_key }}"
+      register: rs3_result
+
+    - name: "VRS3: start the container"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ rs_ct }}"
+        project: "{{ rs_project }}"
+        state: started
+
+    - name: "VRS3: read the marker file"
+      ansible.builtin.uri:
+        url: "{{ lxd_url }}/1.0/instances/{{ rs_ct }}/files?path=/data/marker&project={{ rs_project }}"
+        return_content: true
+      register: rs3_file
+      retries: 3
+      delay: 2
+      until: rs3_file is not failed
+
+    - name: "VRS: read the snapshot"
+      ansible.builtin.uri:
+        url: "{{ rs_snaps }}/rs1?project={{ rs_project }}"
+      register: rs_server
+      retries: 3
+      delay: 2
+      until: rs_server is not failed
+
+    - name: "VRS1 to VRS6: create, restore, and the limit of LXD for a delete and a change"
+      ansible.builtin.assert:
+        that:
+          - rs1_check is changed
+          - rs1_check_server.status == 404
+          - rs1_result is changed
+          - rs1_result.snapshot.name == 'rs1'
+          - rs1_result.snapshot.description == 'restricted'
+          - rs1_again is not changed
+          - rs2_expiry is not changed
+          - rs2_expiry.warnings | default([]) | select('search', 'does not show the expiry') | list | length == 1
+          - rs2_change is failed
+          - "'Cannot change snapshot rs1' in rs2_change.msg"
+          - rs_limit in rs2_change.msg
+          - rs3_result is changed
+          - rs3_file.status == 200
+          - rs3_file.content == 'before\n'
+          - rs4_result is failed
+          - "'Cannot delete snapshot rs1' in rs4_result.msg"
+          - rs_limit in rs4_result.msg
+          - rs_server.status == 200
+          - rs_server.json.metadata.description == 'restricted'
+          - rs_server.json.metadata.expires_at.startswith('2099-01-01')
+          - rs5_result is not changed
+          - rs6_result is failed
+          - "'snapshot missing of volume' in rs6_result.msg"
+        fail_msg: "snapshot: {{ rs_server.json | default(none) | to_json }}"
+  always:
+    - name: "VRS: remove the container"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ rs_ct }}"
+        project: "{{ rs_project }}"
+        state: absent
+        force: true
+      failed_when: false
+
+    - name: "VRS: remove the volume"
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ lxd_pool }}"
+        name: "{{ rs_vol }}"
+        project: "{{ rs_project }}"
+        state: absent
+      failed_when: false
+
+    - name: "VRS: remove the trust entry"
+      smcavoy.lxd.lxd_trust_certificate:
+        certificate: "{{ lookup('ansible.builtin.file', rs_cert) }}"
+        state: absent
+      when: rs_dir.path is defined
+      failed_when: false
+
+    - name: "VRS: remove the project"
+      smcavoy.lxd.lxd_project:
+        name: "{{ rs_project }}"
+        state: absent
+      failed_when: false
+
+    - name: "VRS: remove the certificate folder"
+      ansible.builtin.file:
+        path: "{{ rs_dir.path }}"
+        state: absent
+      when: rs_dir.path is defined

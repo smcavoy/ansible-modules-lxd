@@ -71,8 +71,17 @@ options:
     choices: ["root", "all-exclusive"]
 notes:
   - A restore replaces the state of the instance with the state of the snapshot. Changes since the snapshot are lost.
+  - LXD 6.10 refuses each direct read, change, and delete of an instance snapshot for a restricted client certificate.
+    That is a certificate of the trust store with C(restricted=true), see M(smcavoy.lxd.lxd_trust_certificate).
+    With such a certificate, the module reads the snapshot from the instance. O(state=present) creates the snapshot, with
+    O(expires_at) if the task sets it, and O(state=restored) restores it. The C(size) of RV(snapshot) is V(-1) then.
+  - With a restricted client certificate, LXD refuses the delete of a snapshot and a change of the expiry of an existing snapshot.
+    The module fails for O(state=absent) on a snapshot that exists, and for another O(expires_at) on a snapshot that exists.
+    The message names this limit. An identity that gets its permissions from a group does not have the limit, see
+    M(smcavoy.lxd.lxd_auth_identity) and M(smcavoy.lxd.lxd_auth_group).
 seealso:
   - module: smcavoy.lxd.lxd_instance
+  - module: smcavoy.lxd.lxd_trust_certificate
   - name: LXD instance snapshots
     description: The LXD documentation about instance snapshots.
     link: https://documentation.ubuntu.com/lxd/latest/howto/instances_backup/
@@ -119,13 +128,22 @@ snapshot:
 import datetime
 import typing as t
 
-from ansible_collections.smcavoy.lxd.plugins.module_utils._client import api_path
+from ansible_collections.smcavoy.lxd.plugins.module_utils._client import LXDClientError, api_path, no_entitlements
 from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModule
 from ansible_collections.smcavoy.lxd.plugins.module_utils._resource import warn_create_only
 from ansible_collections.smcavoy.lxd.plugins.module_utils._time import format_time, parse_time
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
+
+# The entity type of an instance snapshot in the permissions of LXD.
+ENTITY_TYPE = "instance_snapshot"
+# What LXD 6.10.2 and 6.10.3 do for a restricted client certificate, for the failure messages. See no_entitlements().
+CERTIFICATE_LIMIT = (
+    "LXD refuses each direct read, change, and delete of an instance snapshot for a restricted client certificate. "
+    "Such a certificate can create a snapshot and restore it. "
+    "Use an identity that gets its permissions from a group, or a client certificate that is not restricted."
+)
 
 
 class SnapshotModule:
@@ -137,6 +155,8 @@ class SnapshotModule:
         self.name: str = mod.params["name"]
         self.instance_path = api_path("instances", self.instance)
         self.path = api_path("instances", self.instance, "snapshots", self.name)
+        # The answer of LXD when it refuses the direct read of the snapshot for the identity of the task. See read().
+        self.refusal: str | None = None
         self.expires: datetime.datetime | None = None
         if mod.params["expires_at"] is not None:
             try:
@@ -145,8 +165,40 @@ class SnapshotModule:
                 mod.fail("expires_at must be an RFC 3339 time")
 
     def read(self) -> tuple[dict[str, t.Any] | None, str | None]:
-        """Read the snapshot."""
-        return self.mod.client.get_or_none(self.path, self.mod.query())
+        """Read the snapshot.
+
+        LXD refuses the direct read for a restricted client certificate, see no_entitlements(). The read of the instance
+        with recursion=1 holds the snapshots for such a certificate too. The snapshot then comes from there: the same
+        keys, C(size) is -1, and no ETag. The module asks for the direct read only one time.
+        """
+        if self.refusal is None:
+            try:
+                return self.mod.client.get_or_none(self.path, self.mod.query())
+            except LXDClientError as exc:
+                if not no_entitlements(exc, ENTITY_TYPE):
+                    raise
+                self.refusal = exc.message
+        instance, _etag = self.mod.client.get_or_none(self.instance_path, self.mod.query(recursion=1))
+        if instance is None:
+            # The same note as the client gives for the direct read of a snapshot of a missing instance.
+            self.mod.warn(f"{self.instance_path} does not exist, so {self.path} does not exist either.")
+            return None, None
+        for snapshot in instance.get("snapshots") or []:
+            if snapshot.get("name") == self.name:
+                return snapshot, None
+        return None, None
+
+    def change(self, method: str, action: str, **kwargs: t.Any) -> None:
+        """Send a write to the snapshot itself, except in check mode.
+
+        LXD refuses such a write for a restricted client certificate, for the same cause as the read. After a refused read
+        the module sends no such write. It fails with a message that names the limit, also in check mode.
+        """
+        if self.refusal is not None:
+            self.mod.fail(
+                f"Cannot {action} snapshot {self.name} of instance {self.instance}. {CERTIFICATE_LIMIT} LXD answered the read of the snapshot: {self.refusal}"
+            )
+        self.mod.write(method, self.path, query=self.mod.query(), **kwargs)
 
     def instance_exists(self) -> bool:
         """Return whether the instance exists."""
@@ -174,7 +226,7 @@ class SnapshotModule:
         if server == self.expires:
             self.mod.exit(False, before=before, after=before, snapshot=current)
         after = {"expires_at": self.wanted_expiry()}
-        self.mod.write("PUT", self.path, query=self.mod.query(), body=after, etag=etag)
+        self.change("PUT", "change the expiry of", body=after, etag=etag)
         self.mod.exit(True, before=before, after=after, snapshot=self.final(dict(current, **after)))
 
     def create(self) -> t.NoReturn:
@@ -213,7 +265,7 @@ class SnapshotModule:
         current, _etag = self.read()
         if current is None:
             self.mod.exit(False, before={}, after={}, snapshot=None)
-        self.mod.write("DELETE", self.path, query=self.mod.query())
+        self.change("DELETE", "delete")
         self.mod.exit(True, before={"expires_at": current.get("expires_at")}, after={}, snapshot=None)
 
     def final(self, predicted: dict[str, t.Any]) -> dict[str, t.Any]:
