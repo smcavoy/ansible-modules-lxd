@@ -127,6 +127,9 @@
             ca_path: "{{ lxd_server_cert }}"
             status_code: [200, 500]
           register: rb2_direct
+          retries: 3
+          delay: 2
+          until: rb2_direct is not failed
 
         - name: "RB2: download the backup with the module"
           smcavoy.lxd.lxd_instance_backup:

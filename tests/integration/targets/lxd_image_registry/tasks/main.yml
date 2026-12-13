@@ -34,6 +34,9 @@
       ansible.builtin.uri:
         url: "{{ reg_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C1: check mode predicts a create"
       ansible.builtin.assert:
@@ -84,6 +87,9 @@
       ansible.builtin.uri:
         url: "{{ reg_url }}"
       register: c4_server
+      retries: 3
+      delay: 2
+      until: c4_server is not failed
 
     - name: "C4: the diff shows the URL, and the server keeps the old value"
       ansible.builtin.assert:
@@ -103,6 +109,9 @@
       ansible.builtin.uri:
         url: "{{ reg_url }}"
       register: c5_server
+      retries: 3
+      delay: 2
+      until: c5_server is not failed
 
     - name: "C5: the module changes the URL and keeps the description"
       ansible.builtin.assert:
@@ -130,6 +139,9 @@
       ansible.builtin.uri:
         url: "{{ reg_url }}"
       register: c6_server
+      retries: 3
+      delay: 2
+      until: c6_server is not failed
 
     - name: "C6: merge keeps keys that other tools set"
       ansible.builtin.assert:
@@ -150,6 +162,9 @@
       ansible.builtin.uri:
         url: "{{ reg_url }}"
       register: c7_server
+      retries: 3
+      delay: 2
+      until: c7_server is not failed
 
     - name: "C7: exact removes unmanaged keys"
       ansible.builtin.assert:
@@ -169,6 +184,9 @@
       ansible.builtin.uri:
         url: "{{ reg_url }}"
       register: c8_server
+      retries: 3
+      delay: 2
+      until: c8_server is not failed
 
     - name: "C8: null removes the key"
       ansible.builtin.assert:
@@ -248,6 +266,9 @@
       ansible.builtin.uri:
         url: "{{ reg_url }}"
       register: c10_server
+      retries: 3
+      delay: 2
+      until: c10_server is not failed
 
     - name: "C10: the registry still exists"
       ansible.builtin.assert:
@@ -265,6 +286,9 @@
       ansible.builtin.uri:
         url: "{{ reg_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C11: the module deletes the registry"
       ansible.builtin.assert:

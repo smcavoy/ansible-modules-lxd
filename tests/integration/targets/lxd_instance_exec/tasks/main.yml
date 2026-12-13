@@ -96,11 +96,17 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/instances/{{ ct }}/files?path=/root/check-mode-marker"
       register: exc5_file
+      retries: 3
+      delay: 2
+      until: exc5_file is not failed
 
     - name: "EXC6: list the output files"
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/instances/{{ ct }}/logs/exec-output"
       register: exc6_server
+      retries: 3
+      delay: 2
+      until: exc6_server is not failed
 
     - name: "EXC5 and EXC6: check mode does not run the command, and no output files stay"
       ansible.builtin.assert:

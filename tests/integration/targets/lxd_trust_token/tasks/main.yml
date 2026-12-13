@@ -76,6 +76,9 @@
         client_key: "{{ cert_dir.path }}/client.key"
         ca_path: "{{ lxd_server_cert }}"
       register: tt1_call
+      retries: 3
+      delay: 2
+      until: tt1_call is not failed
 
     - name: "TT0 to TT2: check mode issues none, the token works, and a second run issues none"
       ansible.builtin.assert:

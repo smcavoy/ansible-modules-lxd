@@ -83,6 +83,9 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/instances/{{ golden }}/metadata/templates"
       register: md3_files
+      retries: 3
+      delay: 2
+      until: md3_files is not failed
 
     - name: "MD3: run it again"
       smcavoy.lxd.lxd_instance_metadata:

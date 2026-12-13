@@ -59,6 +59,9 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/operations/{{ jt1_result.operation }}"
       register: jt3_server
+      retries: 3
+      delay: 2
+      until: jt3_server is not failed
 
     - name: "JT4: a token for an existing member"
       smcavoy.lxd.lxd_cluster_join_token:

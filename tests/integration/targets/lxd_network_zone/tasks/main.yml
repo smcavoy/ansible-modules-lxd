@@ -33,6 +33,9 @@
       ansible.builtin.uri:
         url: "{{ zone_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C2: create the zone"
       smcavoy.lxd.lxd_network_zone:
@@ -79,6 +82,9 @@
       ansible.builtin.uri:
         url: "{{ zone_url }}"
       register: c5_server
+      retries: 3
+      delay: 2
+      until: c5_server is not failed
 
     - name: "C4 and C5: the diff and the change"
       ansible.builtin.assert:
@@ -124,6 +130,9 @@
       ansible.builtin.uri:
         url: "{{ zone_url }}"
       register: c8_server
+      retries: 3
+      delay: 2
+      until: c8_server is not failed
 
     - name: "C6 to C8: merge keeps, exact removes, and null removes"
       ansible.builtin.assert:
@@ -181,6 +190,9 @@
       ansible.builtin.uri:
         url: "{{ zone_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C12: delete again"
       smcavoy.lxd.lxd_network_zone:

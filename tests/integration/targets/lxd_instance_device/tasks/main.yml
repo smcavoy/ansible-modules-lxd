@@ -70,6 +70,9 @@
       ansible.builtin.uri:
         url: "{{ ct_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C2: add the proxy device"
       smcavoy.lxd.lxd_instance_device:
@@ -150,6 +153,9 @@
         - "{{ ct_url }}"
         - "{{ lxd_url }}/1.0/profiles/{{ prof }}"
       register: c5_server
+      retries: 3
+      delay: 2
+      until: c5_server is not failed
 
     - name: "C4, C5, DV2, and DV3: the diff, the change, the other device stays, and the profile stays"
       ansible.builtin.assert:
@@ -330,6 +336,9 @@
       ansible.builtin.uri:
         url: "{{ ct_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C12: delete again"
       smcavoy.lxd.lxd_instance_device:

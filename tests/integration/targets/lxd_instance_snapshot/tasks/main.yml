@@ -56,6 +56,9 @@
       ansible.builtin.uri:
         url: "{{ snap_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C1: check mode predicts a create"
       ansible.builtin.assert:
@@ -83,6 +86,9 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/storage-pools/{{ lxd_pool }}/volumes/custom/{{ vol }}/snapshots?recursion=1"
       register: is3_server
+      retries: 3
+      delay: 2
+      until: is3_server is not failed
 
     - name: "IS3: all-exclusive also snapshots the attached volume"
       ansible.builtin.assert:
@@ -114,6 +120,9 @@
       ansible.builtin.uri:
         url: "{{ snap_url }}"
       register: c4_server
+      retries: 3
+      delay: 2
+      until: c4_server is not failed
 
     - name: "C4: the diff shows the expiry, and the server keeps the old value"
       ansible.builtin.assert:
@@ -140,6 +149,9 @@
       ansible.builtin.uri:
         url: "{{ snap_url }}"
       register: c5_server
+      retries: 3
+      delay: 2
+      until: c5_server is not failed
 
     - name: "C5: the module sets the expiry, and the same time makes no change"
       ansible.builtin.assert:
@@ -159,6 +171,9 @@
       ansible.builtin.uri:
         url: "{{ snap_url }}"
       register: c5_never_server
+      retries: 3
+      delay: 2
+      until: c5_never_server is not failed
 
     - name: "C5: the snapshot never expires"
       ansible.builtin.assert:
@@ -198,6 +213,9 @@
         url: "{{ lxd_url }}/1.0/instances/{{ ct }}/files?path=/root/marker"
         return_content: true
       register: is1_file
+      retries: 3
+      delay: 2
+      until: is1_file is not failed
 
     - name: "IS1: the restore brings back the file"
       ansible.builtin.assert:
@@ -250,6 +268,9 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/instances/{{ ct }}/snapshots/s-never"
       register: is4_server
+      retries: 3
+      delay: 2
+      until: is4_server is not failed
 
     - name: "IS4: the first run makes a snapshot without an expiry date, and the second run makes no change"
       ansible.builtin.assert:
@@ -276,6 +297,9 @@
       ansible.builtin.uri:
         url: "{{ snap_url }}"
       register: c10_server
+      retries: 3
+      delay: 2
+      until: c10_server is not failed
 
     - name: "C10: the snapshot still exists"
       ansible.builtin.assert:
@@ -294,6 +318,9 @@
       ansible.builtin.uri:
         url: "{{ snap_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C11: the module deletes the snapshot"
       ansible.builtin.assert:

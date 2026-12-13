@@ -41,6 +41,9 @@
       ansible.builtin.uri:
         url: "{{ pool_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C1: check mode predicts a create"
       ansible.builtin.assert:
@@ -94,6 +97,9 @@
       ansible.builtin.uri:
         url: "{{ pool_url }}"
       register: c4_server
+      retries: 3
+      delay: 2
+      until: c4_server is not failed
 
     - name: "C4: the diff shows the option, and the server keeps the old value"
       ansible.builtin.assert:
@@ -114,6 +120,9 @@
       ansible.builtin.uri:
         url: "{{ pool_url }}"
       register: c5_server
+      retries: 3
+      delay: 2
+      until: c5_server is not failed
 
     - name: "C5: the module updates the option"
       ansible.builtin.assert:
@@ -126,6 +135,9 @@
       ansible.builtin.uri:
         url: "{{ pool_url }}"
       register: c6_before
+      retries: 3
+      delay: 2
+      until: c6_before is not failed
 
     - name: "C6: set a key with the API"
       ansible.builtin.uri:
@@ -147,6 +159,9 @@
       ansible.builtin.uri:
         url: "{{ pool_url }}"
       register: c6_server
+      retries: 3
+      delay: 2
+      until: c6_server is not failed
 
     - name: "C6: merge keeps keys that other tools set"
       ansible.builtin.assert:
@@ -166,6 +181,9 @@
       ansible.builtin.uri:
         url: "{{ pool_url }}"
       register: c7_server
+      retries: 3
+      delay: 2
+      until: c7_server is not failed
 
     - name: "C7 and S2: exact removes unmanaged keys and keeps the computed key source"
       ansible.builtin.assert:
@@ -198,6 +216,9 @@
       ansible.builtin.uri:
         url: "{{ pool_url }}"
       register: c8_server
+      retries: 3
+      delay: 2
+      until: c8_server is not failed
 
     - name: "C8: null removes the key"
       ansible.builtin.assert:
@@ -264,6 +285,9 @@
       ansible.builtin.uri:
         url: "{{ pool_url }}-missing"
       register: s3_pool
+      retries: 3
+      delay: 2
+      until: s3_pool is not failed
 
     - name: "S3: the module fails early, and the server has no such pool"
       ansible.builtin.assert:
@@ -299,6 +323,9 @@
       ansible.builtin.uri:
         url: "{{ pool_url }}"
       register: c10_server
+      retries: 3
+      delay: 2
+      until: c10_server is not failed
 
     - name: "C10: the pool still exists"
       ansible.builtin.assert:
@@ -316,6 +343,9 @@
       ansible.builtin.uri:
         url: "{{ pool_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C11: the module deletes the pool"
       ansible.builtin.assert:

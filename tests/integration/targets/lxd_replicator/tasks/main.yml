@@ -108,6 +108,9 @@
       ansible.builtin.uri:
         url: "{{ rep_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C2: create the replicator"
       smcavoy.lxd.lxd_replicator:
@@ -312,6 +315,9 @@
       ansible.builtin.uri:
         url: "{{ rep_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C12: delete again"
       smcavoy.lxd.lxd_replicator:

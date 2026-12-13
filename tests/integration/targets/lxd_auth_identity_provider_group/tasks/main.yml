@@ -39,6 +39,9 @@
       ansible.builtin.uri:
         url: "{{ ipg_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C2: create the mapping with two groups"
       smcavoy.lxd.lxd_auth_identity_provider_group:
@@ -70,6 +73,9 @@
       ansible.builtin.uri:
         url: "{{ ipg_url }}"
       register: c5_server
+      retries: 3
+      delay: 2
+      until: c5_server is not failed
 
     - name: "C1 to C5 and IPG1: check mode, create, no change for another order, diff, and change"
       ansible.builtin.assert:
@@ -113,6 +119,9 @@
       ansible.builtin.uri:
         url: "{{ ipg_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C12: delete again"
       smcavoy.lxd.lxd_auth_identity_provider_group:

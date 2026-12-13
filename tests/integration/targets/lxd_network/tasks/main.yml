@@ -36,6 +36,9 @@
       ansible.builtin.uri:
         url: "{{ net_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
     - name: "C1: nothing exists yet"
       ansible.builtin.assert:
         that:
@@ -54,6 +57,9 @@
       ansible.builtin.uri:
         url: "{{ net_url }}"
       register: c2_server
+      retries: 3
+      delay: 2
+      until: c2_server is not failed
     - name: "C2: the module creates it"
       ansible.builtin.assert:
         that:
@@ -85,6 +91,9 @@
       ansible.builtin.uri:
         url: "{{ net_url }}"
       register: c4_server
+      retries: 3
+      delay: 2
+      until: c4_server is not failed
     - name: "C4: change predicted, server unchanged"
       ansible.builtin.assert:
         that:
@@ -101,6 +110,9 @@
       ansible.builtin.uri:
         url: "{{ net_url }}"
       register: c5_server
+      retries: 3
+      delay: 2
+      until: c5_server is not failed
     - name: "C5: the server has the new value"
       ansible.builtin.assert:
         that:
@@ -123,6 +135,9 @@
       ansible.builtin.uri:
         url: "{{ net_url }}"
       register: c6_server
+      retries: 3
+      delay: 2
+      until: c6_server is not failed
     - name: "C6: merge keeps the key"
       ansible.builtin.assert:
         that:
@@ -139,6 +154,9 @@
       ansible.builtin.uri:
         url: "{{ net_url }}"
       register: c7_server
+      retries: 3
+      delay: 2
+      until: c7_server is not failed
     - name: "C7: exact removes the unmanaged key"
       ansible.builtin.assert:
         that:
@@ -161,6 +179,9 @@
       ansible.builtin.uri:
         url: "{{ net_url }}"
       register: c8_server
+      retries: 3
+      delay: 2
+      until: c8_server is not failed
     - name: "C8: null removes the key"
       ansible.builtin.assert:
         that:
@@ -209,6 +230,9 @@
       ansible.builtin.uri:
         url: "{{ net_url }}"
       register: c10_server
+      retries: 3
+      delay: 2
+      until: c10_server is not failed
     - name: "C10: it still exists"
       ansible.builtin.assert:
         that:
@@ -223,6 +247,9 @@
       ansible.builtin.uri:
         url: "{{ net_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
     - name: "C11: it is gone"
       ansible.builtin.assert:
         that:

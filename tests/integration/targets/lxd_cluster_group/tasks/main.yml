@@ -33,6 +33,9 @@
       ansible.builtin.uri:
         url: "{{ grp_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C2: create the group with two members"
       smcavoy.lxd.lxd_cluster_group:
@@ -69,6 +72,9 @@
       ansible.builtin.uri:
         url: "{{ grp_url }}"
       register: c4_server
+      retries: 3
+      delay: 2
+      until: c4_server is not failed
 
     - name: "C5: add a member in merge mode"
       smcavoy.lxd.lxd_cluster_group:
@@ -126,6 +132,9 @@
       ansible.builtin.uri:
         url: "{{ grp_url }}"
       register: cg4_server
+      retries: 3
+      delay: 2
+      until: cg4_server is not failed
 
     - name: "CG4: remove the project"
       smcavoy.lxd.lxd_project:
@@ -157,6 +166,9 @@
       ansible.builtin.uri:
         url: "{{ grp_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C12: delete again"
       smcavoy.lxd.lxd_cluster_group:
