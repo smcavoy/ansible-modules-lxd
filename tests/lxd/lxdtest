@@ -122,6 +122,7 @@ OLD_LXD: list[str] = []
 # A notice, once per run, when the snap channel of the sandboxes has a newer LXD than the sandbox image. The image is
 # rebuilt only when its alias changes (recipe, channel name, period), so a new LXD in the channel is not tested by itself.
 NEWER_IN_CHANNEL: list[str] = []
+CHANNEL_CHECKED = False
 CALL_TIMEOUT = 600
 SANDBOX_READY_TIMEOUT = 300
 
@@ -432,9 +433,10 @@ class Sandbox:
 
     def check_channel(self, version: str, revision: str, channel: str) -> None:
         """Note when the channel of the snap has a newer revision than the sandbox. Once per run, and never a failure."""
-        if NEWER_IN_CHANNEL or getattr(Sandbox, "channel_checked", False) or not revision.isdigit() or channel == "?":
+        global CHANNEL_CHECKED
+        if CHANNEL_CHECKED or not revision.isdigit() or channel == "?":
             return
-        Sandbox.channel_checked = True
+        CHANNEL_CHECKED = True
         script = f"snap info lxd | awk -v c={shlex.quote(channel + ':')} '$1 == c {{print $2, $4}}'"
         try:
             fields = self.host.exec(self.name, script, timeout=60).split()
