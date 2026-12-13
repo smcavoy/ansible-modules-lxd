@@ -34,6 +34,11 @@ class FakeResponse:
             raise self.read_error
         return self.body
 
+    def read1(self, size=-1):
+        body = self.read()
+        self.body = b""
+        return body
+
     def getheaders(self):
         return list(self.headers.items())
 

@@ -21,6 +21,7 @@ import os
 import queue
 import random
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -118,6 +119,10 @@ MIN_LXD_VERSION = next(
 )
 # The sandboxes of this run with an older LXD. L(Run.report) fails the run when the list is not empty.
 OLD_LXD: list[str] = []
+# A notice, once per run, when the snap channel of the sandboxes has a newer LXD than the sandbox image. The image is
+# rebuilt only when its alias changes (recipe, channel name, period), so a new LXD in the channel is not tested by itself.
+NEWER_IN_CHANNEL: list[str] = []
+CHANNEL_CHECKED = False
 CALL_TIMEOUT = 600
 SANDBOX_READY_TIMEOUT = 300
 
@@ -424,6 +429,32 @@ class Sandbox:
             OLD_LXD.append(text)
             raise RunError(text)
         self.lxd_checked = True
+        self.check_channel(version, revision, channel)
+
+    def check_channel(self, version: str, revision: str, channel: str) -> None:
+        """Note when the channel of the snap has a newer revision than the sandbox. Once per run, and never a failure."""
+        global CHANNEL_CHECKED
+        if CHANNEL_CHECKED or not revision.isdigit() or channel == "?":
+            return
+        CHANNEL_CHECKED = True
+        script = f"snap info lxd | awk -v c={shlex.quote(channel + ':')} '$1 == c {{print $2, $4}}'"
+        try:
+            fields = self.host.exec(self.name, script, timeout=60).split()
+        except RunError as exc:
+            log(f"sandbox {self.name}: cannot read the snap channel {channel}: {exc}")
+            return
+        newest = fields[1].strip("()") if len(fields) > 1 else ""
+        if not newest.isdigit():
+            log(f"sandbox {self.name}: cannot read the snap channel {channel}")
+            return
+        if int(newest) > int(revision):
+            text = (
+                f"the snap channel {channel} has LXD {fields[0]} (snap revision {newest}), newer than the sandbox image "
+                f"(LXD {version}, snap revision {revision}). This run tested the image. To test the newer LXD, set "
+                "LXD_CI_IMAGE_PERIOD to a new value: the run then builds a new image from the channel."
+            )
+            NEWER_IN_CHANNEL.append(text)
+            log(f"NOTICE {text}")
 
     def server_cert(self, path: Path) -> str:
         """Write the server certificate of the sandbox to O(path)."""
@@ -1456,6 +1487,8 @@ class Run:
         # The tests of such a slot ran on the other slots of its queue, or they are errors above.
         for slot in not_started:
             print(f"WARNING slot {slot.number} did not start, the run had fewer slots: {slot.start_error}")
+        for text in NEWER_IN_CHANNEL:
+            print(f"NOTICE {text}")
         for text in OLD_LXD:
             print(f"ERROR {text}")
         if OLD_LXD:

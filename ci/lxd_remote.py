@@ -30,6 +30,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import ssl
 import sys
@@ -249,6 +250,17 @@ def print_facts(results: Path) -> None:
             print(f"{log_file.stem}: {' '.join(text)}")
 
 
+def suite_script(base: str, options: list[str], names: list[str]) -> str:
+    """Return the shell script that unpacks the collection, runs the suite and packs the results.
+
+    Each option and each test name is quoted, so a name with a space or a shell character stays one argument and runs nothing.
+    """
+    q = shlex.quote
+    src, tgz, results = q(f"{base}/src"), q(f"{base}/collection.tgz"), q(f"{base}/results.tgz")
+    run = " ".join(q(word) for word in ["python3", "tests/lxd/lxdtest", "run", "--collection", f"{base}/src", *options, *names])
+    return f"set -e; mkdir -p {src}; tar xzf {tgz} -C {src}; cd {src}; set +e; {run}; rc=$?; tar czf {results} -C {q(base)} results; exit $rc"
+
+
 def main() -> int:
     """Push the collection, run the suite in the runner, and pull the results."""
     parser = argparse.ArgumentParser(prog="lxd_remote")
@@ -298,19 +310,14 @@ def main() -> int:
         if status >= 400:
             sys.exit(f"push failed: HTTP {status} {raw[:200]!r}")
 
-        options = [f"--slots {args.slots}", f"--results {base}/results", f"--image {sandbox_alias(*build_settings())}"]
+        options = ["--slots", str(args.slots), "--results", f"{base}/results", "--image", sandbox_alias(*build_settings())]
         if lock_owner():
-            options.append(f"--lock-owner {lock_owner()}")
+            options += ["--lock-owner", lock_owner()]
         if args.scenarios_only:
             options.append("--scenarios-only")
         if args.targets_only:
             options.append("--targets-only")
-        names = " ".join(args.names)
-        script = (
-            f"set -e; mkdir -p {base}/src; tar xzf {base}/collection.tgz -C {base}/src; cd {base}/src; "
-            f"set +e; python3 tests/lxd/lxdtest run --collection {base}/src {' '.join(options)} {names}; rc=$?; "
-            f"tar czf {base}/results.tgz -C {base} results; exit $rc"
-        )
+        script = suite_script(base, options, args.names)
         print(f"job {job}: running the suite", flush=True)
         meta = api.json(
             "POST",
