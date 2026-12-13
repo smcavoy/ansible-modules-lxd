@@ -1,0 +1,208 @@
+---
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# LXD 6.10 refuses each direct read and delete of an instance backup for a restricted client certificate. With such a
+# certificate the module reads the backup from the instance, and names the limit of LXD for a delete.
+- name: Run the lxd_instance_backup tests with a restricted client certificate
+  module_defaults:
+    group/smcavoy.lxd.lxd:
+      url: "{{ lxd_url }}"
+      client_cert: "{{ lxd_client_cert }}"
+      client_key: "{{ lxd_client_key }}"
+      server_cert: "{{ lxd_server_cert }}"
+    ansible.builtin.uri:
+      client_cert: "{{ lxd_client_cert }}"
+      client_key: "{{ lxd_client_key }}"
+      ca_path: "{{ lxd_server_cert }}"
+      body_format: json
+      status_code: [200, 404]
+  vars:
+    rb_project: "t-{{ lxd_run_id }}-rb"
+    rb_ct: "t-{{ lxd_run_id }}-rbct"
+    rb_backups: "{{ lxd_url }}/1.0/instances/{{ rb_ct }}/backups"
+    rb_cert: "{{ rb_dir.path }}/client.crt"
+    rb_key: "{{ rb_dir.path }}/client.key"
+    rb_limit: "LXD refuses each direct read and delete of an instance backup for a restricted client certificate"
+  block:
+    - name: "RB: make a folder for the restricted client certificate and the download"
+      ansible.builtin.tempfile:
+        state: directory
+      register: rb_dir
+
+    - name: "RB: make the restricted client certificate"
+      ansible.builtin.command:
+        argv: [openssl, req, -x509, -newkey, ec, -pkeyopt, "ec_paramgen_curve:secp384r1", -nodes, -days, "1",
+               -subj, "/CN={{ rb_ct }}", -keyout, "{{ rb_key }}", -out, "{{ rb_cert }}"]
+      changed_when: true
+
+    - name: "RB: make a project that uses the images and the profiles of the default project"
+      smcavoy.lxd.lxd_project:
+        name: "{{ rb_project }}"
+        config:
+          features.images: "false"
+          features.profiles: "false"
+
+    - name: "RB: trust the certificate, restricted to the project"
+      smcavoy.lxd.lxd_trust_certificate:
+        certificate: "{{ lookup('ansible.builtin.file', rb_cert) }}"
+        name: "{{ rb_ct }}"
+        restricted: true
+        projects: ["{{ rb_project }}"]
+
+    - name: "RB: make a stopped container in the project"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ rb_ct }}"
+        project: "{{ rb_project }}"
+        state: stopped
+        source:
+          image: "{{ lxd_image_ct }}"
+
+    - name: "RB0: read a backup directly with the restricted certificate"
+      ansible.builtin.uri:
+        url: "{{ rb_backups }}/rb1?project={{ rb_project }}"
+        client_cert: "{{ rb_cert }}"
+        client_key: "{{ rb_key }}"
+        status_code: [500]
+      register: rb0_direct
+      retries: 3
+      delay: 2
+      until: rb0_direct is not failed
+
+    - name: "RB0: LXD refuses the read with the answer that the module handles"
+      ansible.builtin.assert:
+        that:
+          - "'No entitlements can be granted against entities of type \"instance_backup\"' in rb0_direct.json.error"
+        fail_msg: >-
+          LXD changed its answer for a restricted client certificate, so the cases below no longer test the refusal:
+          {{ rb0_direct.json | default(rb0_direct) }}
+
+    - name: "RB1 to RB5: run the module with the restricted certificate"
+      module_defaults:
+        group/smcavoy.lxd.lxd:
+          url: "{{ lxd_url }}"
+          client_cert: "{{ rb_cert }}"
+          client_key: "{{ rb_key }}"
+          server_cert: "{{ lxd_server_cert }}"
+          project: "{{ rb_project }}"
+      block:
+        - name: "RB1: check mode predicts a create"
+          smcavoy.lxd.lxd_instance_backup:
+            instance: "{{ rb_ct }}"
+            name: rb1
+            instance_only: true
+          check_mode: true
+          register: rb1_check
+
+        - name: "RB1: read the server after check mode"
+          ansible.builtin.uri:
+            url: "{{ rb_backups }}/rb1?project={{ rb_project }}"
+          register: rb1_check_server
+          retries: 3
+          delay: 2
+          until: rb1_check_server is not failed
+
+        - name: "RB1: create the backup with an expiry"
+          smcavoy.lxd.lxd_instance_backup:
+            instance: "{{ rb_ct }}"
+            name: rb1
+            instance_only: true
+            expires_at: "2099-01-01T00:00:00Z"
+          register: rb1_result
+
+        - name: "RB1: run RB1 again"
+          smcavoy.lxd.lxd_instance_backup:
+            instance: "{{ rb_ct }}"
+            name: rb1
+            instance_only: true
+          register: rb1_again
+
+        # LXD 6.10.3 sends an instance backup to a restricted client certificate, and LXD 6.10.1 refuses it.
+        - name: "RB2: download the backup directly with the restricted certificate"
+          ansible.builtin.uri:
+            url: "{{ rb_backups }}/rb1/export?project={{ rb_project }}"
+            client_cert: "{{ rb_cert }}"
+            client_key: "{{ rb_key }}"
+            ca_path: "{{ lxd_server_cert }}"
+            status_code: [200, 500]
+          register: rb2_direct
+
+        - name: "RB2: download the backup with the module"
+          smcavoy.lxd.lxd_instance_backup:
+            instance: "{{ rb_ct }}"
+            name: rb1
+            dest: "{{ rb_dir.path }}/rb1.tar.gz"
+          register: rb2_result
+          ignore_errors: true
+
+        - name: "RB3: delete the backup"
+          smcavoy.lxd.lxd_instance_backup:
+            instance: "{{ rb_ct }}"
+            name: rb1
+            state: absent
+          register: rb3_result
+          ignore_errors: true
+
+        - name: "RB4: delete a backup that does not exist"
+          smcavoy.lxd.lxd_instance_backup:
+            instance: "{{ rb_ct }}"
+            name: missing
+            state: absent
+          register: rb4_result
+
+    - name: "RB: read the backup"
+      ansible.builtin.uri:
+        url: "{{ rb_backups }}/rb1?project={{ rb_project }}"
+      register: rb_server
+      retries: 3
+      delay: 2
+      until: rb_server is not failed
+
+    - name: "RB1 to RB4: create, a second run, the download as LXD allows it, and the limit of LXD for a delete"
+      ansible.builtin.assert:
+        that:
+          - rb1_check is changed
+          - rb1_check_server.status == 404
+          - rb1_result is changed
+          - rb1_result.backup.name == 'rb1'
+          - rb1_result.backup.expires_at.startswith('2099-01-01')
+          - rb1_again is not changed
+          - rb_server.status == 200
+          - rb_server.json.metadata.instance_only
+          - rb2_direct.status != 200 or rb2_result is changed
+          - rb2_direct.status == 200 or rb2_result is failed
+          - rb2_direct.status != 200 or rb2_result.size > 0
+          - rb2_direct.status == 200 or 'Cannot download backup rb1' in rb2_result.msg
+          - rb3_result is failed
+          - "'Cannot delete backup rb1' in rb3_result.msg"
+          - rb_limit in rb3_result.msg
+          - rb4_result is not changed
+        fail_msg: "backup: {{ rb_server.json | default(none) | to_json }}, download: {{ rb2_result.msg | default(rb2_result.size | default(none)) }}"
+  always:
+    - name: "RB: remove the container"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ rb_ct }}"
+        project: "{{ rb_project }}"
+        state: absent
+        force: true
+      failed_when: false
+
+    - name: "RB: remove the trust entry"
+      smcavoy.lxd.lxd_trust_certificate:
+        certificate: "{{ lookup('ansible.builtin.file', rb_cert) }}"
+        state: absent
+      when: rb_dir.path is defined
+      failed_when: false
+
+    - name: "RB: remove the project"
+      smcavoy.lxd.lxd_project:
+        name: "{{ rb_project }}"
+        state: absent
+      failed_when: false
+
+    - name: "RB: remove the folder"
+      ansible.builtin.file:
+        path: "{{ rb_dir.path }}"
+        state: absent
+      when: rb_dir.path is defined

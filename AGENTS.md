@@ -254,6 +254,12 @@ Found on 2026-11-28, on LXD 6.10.2.
   `no_entitlements()` in `_client.py` finds that answer. The read of the instance with `recursion=1` holds its snapshots
   (with `size` -1) for such a certificate; the list of the custom volumes of a pool holds each volume snapshot as a volume
   named `<volume>/<snapshot>`, without `expires_at`. An identity with permissions from a group does not get the refusal.
+  Backups (seen on 6.10.1 and 6.10.3): the instance read with `recursion=1` holds the instance backups in `backups`
+  (all fields). LXD shows a volume backup nowhere to such a certificate: not in the volume read, not in the volume list.
+  A create of a backup that exists ends in a failed operation with "Backup for instance "<i>/<b>" already exists" (or
+  "for storage volume"). LXD checks the delete of an instance backup as `can_edit`, of a volume backup as `can_delete`,
+  and the download of a volume backup as `can_edit`. The download of an instance backup works on 6.10.3 and gets the
+  refusal on 6.10.1.
 - With an option and its alias in one task, ansible-core 2.19 uses the value of the alias and warns "Both option
   X and its alias Y are set."
 - With ansible-core 2.19, the items of a registered result of a task with `loop` have no `warnings`. Assert on

@@ -76,8 +76,14 @@ options:
     default: false
 notes:
   - The module reads the backup into memory before it writes O(dest).
+  - With a restricted client certificate (an entry of the trust store with C(restricted=true)), LXD 6.10 refuses each
+    direct read of an instance backup. The module then reads the backup from the instance, so O(state=present) creates
+    the backup and a second run makes no change.
+  - LXD also refuses the delete of an instance backup to such a certificate, and LXD 6.10.1 refuses the download. Then
+    O(state=absent) on a backup that exists and a download to O(dest) fail with a message that names this limit.
 seealso:
   - module: smcavoy.lxd.lxd_instance_snapshot
+  - module: smcavoy.lxd.lxd_trust_certificate
 """
 
 EXAMPLES = r"""
@@ -137,7 +143,7 @@ def main() -> None:
     """Run the module."""
     mod = LXDModule(get_argument_spec(), extensions=["container_backup"])
     instance = mod.params["instance"]
-    backup = Backup(mod, api_path("instances", instance), "instance_only", f"instance {instance}", mod.query())
+    backup = Backup(mod, api_path("instances", instance), "instance_only", f"instance {instance}", mod.query(), "instance_backup", listed=True)
     if mod.params["state"] == "present":
         mod.run(backup.present)
     else:
