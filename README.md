@@ -27,7 +27,7 @@ Report a defect or ask for a feature in the [issues](https://github.com/smcavoy/
   comes only with a new major version.
 - The collection is tested with ansible-core 2.19 on Python 3.11, ansible-core 2.20 and 2.21 on Python 3.12, and
   ansible-core 2.22 on Python 3.13.
-- The integration tests run on LXD 6.10.2.
+- The integration tests run on LXD 6.10.3. The suite also passed on LXD 6.10.2.
 - Releases have no fixed schedule. Fixes go into the newest release only.
 - `CHANGELOG.md` lists the changes of each release.
 

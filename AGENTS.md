@@ -95,6 +95,8 @@ change.
     finds a change of the interface only. It does not find a change of behaviour (for example a value that a module
     now refuses). A person must find those with the test above. On GitHub Actions `ci/run-fast.sh` fetches the tags
     and a missing tag fails; in another tree with no release tag the check prints that it is skipped.
+- A release sets the same version in `galaxy.yml` and in `COLLECTION_VERSION` of `plugins/module_utils/_client.py`
+  (the User-Agent header). A unit test compares them.
 - A release needs a full CI run that passed: the fast checks on GitHub and the full integration run on the LXD
   sandboxes, both green on the exact tree of the commit that gets the tag. A run on an earlier tree does not count:
   after a rebase or any later commit, run both again.
@@ -121,6 +123,9 @@ change.
   target `lxd_auth_oidc`) passed on LXD
   6.10.2 with no change to a module or a test. No difference in behaviour from 6.10.1 is known. The facts in the
   next section were found on 6.10.1.
+- LXD 6.10.3 is the tested version since 0.3.2; the minimum stays at 6.10.2. The full suite passed on 6.10.3 (80 of
+  80) with no change to a module. In December 2026 both `6/stable` and `6/candidate` have 6.10.3; the sandbox image
+  of a month takes the snap of its channel when it is built.
 
 ## LXD 6.10.1 behaviour that the code depends on
 

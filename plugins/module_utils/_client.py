@@ -25,7 +25,8 @@ from urllib.request import getproxies, proxy_bypass
 from ansible.module_utils.common.text.converters import to_native, to_text
 from ansible.module_utils.urls import UnixHTTPConnection, make_context
 
-COLLECTION_VERSION = "0.1.0"
+# The version in the User-Agent header. It must be the version of galaxy.yml: a unit test compares them.
+COLLECTION_VERSION = "0.3.1"
 DEFAULT_SOCKETS = (
     "/var/snap/lxd/common/lxd/unix.socket",
     "/var/lib/lxd/unix.socket",
@@ -571,7 +572,10 @@ class LXDClient:
             try:
                 if attempt_timeout <= 0:
                     # Only with a floor of 0: the step has no time left, so nothing is sent.
-                    raise TimeoutError("timed out")
+                    entry["error"] = "not sent: no time left"
+                    self.http_log.append(entry)
+                    where = self.unix_socket or self.base
+                    raise LXDClientError(f"Cannot reach LXD at {where}: timed out. No time was left, so the {method} request was not sent.")
                 result = self._exchange(method, target, data, send_headers, attempt_timeout, sink=sink)
                 break
             except _CONNECTION_ERRORS as exc:
@@ -645,20 +649,23 @@ class LXDClient:
     # ------------------------------------------------------------------
     # JSON API
 
-    def get(self, path: str, query: dict[str, t.Any] | None = None) -> tuple[t.Any, str | None]:
-        """GET a path. Return the metadata and the ETag. A 404 raises L(LXDNotFoundError)."""
-        resp = self.request("GET", path, query=query)
+    def get(self, path: str, query: dict[str, t.Any] | None = None, deadline: float | None = None) -> tuple[t.Any, str | None]:
+        """GET a path. Return the metadata and the ETag. A 404 raises L(LXDNotFoundError).
+
+        O(deadline) is the deadline of a larger step, as in L(request).
+        """
+        resp = self.request("GET", path, query=query, deadline=deadline)
         return resp.envelope.get("metadata"), resp.etag
 
-    def get_or_none(self, path: str, query: dict[str, t.Any] | None = None) -> tuple[t.Any, str | None]:
-        """GET a path. Return C((None, None)) on 404.
+    def get_or_none(self, path: str, query: dict[str, t.Any] | None = None, deadline: float | None = None) -> tuple[t.Any, str | None]:
+        """GET a path. Return C((None, None)) on 404. O(deadline) is the deadline of a larger step, as in L(request).
 
         A 404 can also mean that the project or a parent object does not exist. A missing project
         raises L(LXDClientError), because it is almost always a wrong name in the task. A missing
         parent object (for example the instance of a file or a snapshot) adds a note.
         """
         try:
-            return self.get(path, query)
+            return self.get(path, query, deadline=deadline)
         except LXDNotFoundError:
             self._explain_missing(path, query)
             return None, None

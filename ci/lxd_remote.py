@@ -49,8 +49,8 @@ FACT_MARKER = "LXDTEST-FACT"
 RETRY_MINUTES = 15
 SANDBOX_DIR = ROOT / "tests" / "lxd" / "sandbox"
 DEFAULT_BASE_IMAGE = "ubuntu:26.04"
-# 6/candidate has LXD 6.10.2 since 2026-11-26; 6/stable still has 6.10.1. Go back to 6/stable when it has
-# the version in tests/lxd/sandbox/min-lxd-version or a newer one.
+# 6/candidate had LXD 6.10.2 from 2026-11-26, when 6/stable still had 6.10.1. In December 2026 both have 6.10.3.
+# 6/stable can come back when a change of the sandbox image is due anyway (the channel is part of its alias).
 DEFAULT_LXD_CHANNEL = "6/candidate"
 
 

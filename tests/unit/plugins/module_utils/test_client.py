@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import typing as t
 
 import pytest
@@ -1315,6 +1316,19 @@ def test_a_request_without_a_lower_bound_sends_nothing_when_no_time_is_left(cloc
     assert client.server_fake.sent == []
 
 
+def test_a_write_without_a_lower_bound_says_that_it_sent_nothing_when_no_time_is_left(clock):
+    # Issue 66: the connection is ready for a write, so no GET goes first, and the step has no time left.
+    client = make_client([ROOT, PUT_OK])
+    client.request("GET", "/")
+    with pytest.raises(LXDClientError) as exc:
+        client.write("PUT", "/1.0/profiles/web", body={"config": {}}, deadline=clock.now - 1, floor=0)
+    # Before: "broke after the PUT request was sent", and the outcome unknown.
+    assert "the PUT request was not sent" in exc.value.message
+    assert "was sent:" not in exc.value.message
+    assert exc.value.outcome_unknown is False
+    assert [item[0] for item in client.server_fake.sent] == ["GET"]
+
+
 def test_the_get_before_a_write_shares_the_deadline_of_the_step(clock):
     client, server = timed_client(clock, [Stall(), Stall(), Stall()])
     start = clock.now
@@ -1323,6 +1337,15 @@ def test_the_get_before_a_write_shares_the_deadline_of_the_step(clock):
     assert server.timeouts == [30]
     assert clock.now - start == 30
     assert [item[0] for item in server.sent] == ["GET"]
+
+
+def test_the_user_agent_has_the_version_of_galaxy_yml():
+    # Issue 65: the User-Agent said 0.1.0 for each release up to 0.3.1.
+    galaxy = os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "galaxy.yml")
+    with open(galaxy) as handle:
+        version = next(line.split(":", 1)[1].strip() for line in handle if line.startswith("version:"))
+    assert _client.COLLECTION_VERSION == version
+    assert make_client([]).headers["User-Agent"] == f"smcavoy.lxd/{version}"
 
 
 def test_no_entitlements_finds_the_refusal_for_one_entity_type():

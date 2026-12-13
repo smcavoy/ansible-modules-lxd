@@ -56,6 +56,8 @@ notes:
   - A change of C(core.https_address) can end the connection that the task uses. The module warns before it sends such a change.
   - LXD does not store a key at its default value. A task that sets a key to its default, for example C(images.auto_update_interval=6),
     reports a change on every run. Set such a key to V(null) instead.
+  - LXD 6.10.3 refuses a change or a removal of C(oidc.issuer) while an OIDC identity exists. On a server with that
+    refusal (the API extension C(oidc_email_verification_claim)), check mode fails as the real run does.
 seealso:
   - name: LXD server configuration
     description: The LXD documentation about the server config keys.
@@ -102,6 +104,7 @@ members:
 
 import typing as t
 
+from ansible_collections.smcavoy.lxd.plugins.module_utils._client import LXDClientError
 from ansible_collections.smcavoy.lxd.plugins.module_utils._cluster import (
     local_keys,
     member_local_config,
@@ -120,6 +123,10 @@ from ansible_collections.smcavoy.lxd.plugins.module_utils._module import LXDModu
 if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
 
+# LXD 6.10.3 refuses a change or a removal of oidc.issuer while an OIDC identity exists. The servers with this
+# extension have the refusal; check mode predicts it there.
+OIDC_CLAIM_EXTENSION = "oidc_email_verification_claim"
+ISSUER_REFUSAL = "OIDC issuer cannot be changed while OIDC identities exist"
 SECRET_KEYS = ("loki.auth.password", "oidc.client.secret", "network.ovn.client_key")
 MASK = "********"
 COMPUTED = ("volatile.*",)
@@ -175,6 +182,21 @@ class ServerConfigModule:
         if before.get("core.https_address") != after.get("core.https_address"):
             self.mod.warn(f"core.https_address changes{where}. This can end the connection that the task uses.")
 
+    def predict_issuer_refusal(self, before: dict[str, t.Any], after: dict[str, t.Any]) -> None:
+        """In check mode, fail as the real run does when LXD refuses the change of oidc.issuer."""
+        if not self.mod.check_mode or (before.get("oidc.issuer") or "") == (after.get("oidc.issuer") or ""):
+            return
+        if self.mod.client.missing_extensions([OIDC_CLAIM_EXTENSION]):
+            return
+        try:
+            identities, _etag = self.mod.client.get("/1.0/auth/identities", {"recursion": 1})
+        except LXDClientError as exc:
+            self.mod.warn(f"oidc.issuer changes. The module cannot read the identities to see if LXD refuses it: {exc.message}")
+            return
+        oidc = sorted(item.get("name") or "" for item in identities or [] if item.get("authentication_method") == "oidc")
+        if oidc:
+            self.mod.fail(f"{ISSUER_REFUSAL}. LXD refuses this change in a real run. OIDC identities: {', '.join(oidc)}.")
+
     def run(self) -> None:
         """Compare and update the config."""
         params = self.mod.params
@@ -188,6 +210,7 @@ class ServerConfigModule:
         if not changed:
             self.mod.exit(False, before={"config": before}, after={"config": after}, config=before)
         self.warn_address(current, new)
+        self.predict_issuer_refusal(current, new)
         self.mod.write("PUT", "/1.0", body=put_body(current, new), etag=etag)
         self.mod.exit(True, before={"config": before}, after={"config": after}, config=self.final(new))
 
@@ -223,6 +246,7 @@ class ServerConfigModule:
         after = {"config": mask(new_global), "members": after_members}
         if not global_changes and not updates:
             self.mod.exit(False, before=before, after=after, config=mask(current_global), members=before_members)
+        self.predict_issuer_refusal(current_global, new_global)
         # LXD applies the full body of a PUT /1.0 to the global keys too, so every body holds the new global keys.
         if global_changes and not updates:
             self.mod.write("PUT", "/1.0", body=put_body(answer, dict(new_global, **answer_local)), etag=answer_etag)
