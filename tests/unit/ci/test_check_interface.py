@@ -125,6 +125,45 @@ def test_addition_is_no_finding(new: str) -> None:
     assert findings(BASE, new) == []
 
 
+def test_a_string_with_choices_that_becomes_a_list_of_strings_is_no_finding() -> None:
+    """Ansible makes one string a list of one item, so a task that gives one choice works as before."""
+    new = module("  name:\n    type: str\n    required: true\n  mode:\n    type: list\n    elements: str\n    choices: [a, b]\n    default: a\n")
+    assert findings(BASE, new) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        pytest.param(
+            "  mode:\n    type: str\n",
+            "  mode:\n    type: list\n    elements: str\n",
+            ["option mode: type was str, is list", "option mode: elements was None, is str"],
+            id="free-text-splits-at-commas",
+        ),
+        pytest.param(
+            "  mode:\n    type: str\n    choices: [a, b]\n",
+            "  mode:\n    type: list\n    elements: int\n    choices: [a, b]\n",
+            ["option mode: type was str, is list", "option mode: elements was None, is int"],
+            id="list-of-another-type",
+        ),
+        pytest.param(
+            "  mode:\n    type: str\n    choices: [a, b]\n",
+            "  mode:\n    type: list\n    elements: str\n    choices: [a]\n",
+            ["option mode: the choices b are gone"],
+            id="list-still-checks-choices",
+        ),
+        pytest.param(
+            "  mode:\n    type: list\n    elements: str\n    choices: [a, b]\n",
+            "  mode:\n    type: str\n    choices: [a, b]\n",
+            ["option mode: type was list, is str", "option mode: elements was str, is None"],
+            id="list-to-string",
+        ),
+    ],
+)
+def test_string_to_list_is_a_finding_unless_each_old_value_works(old: str, new: str, expected: list[str]) -> None:
+    assert findings(module(old), module(new)) == expected
+
+
 def test_new_name_with_the_old_name_as_alias_is_no_finding() -> None:
     new = module("  name:\n    type: str\n    required: true\n  kind:\n    type: str\n    choices: [a, b]\n    default: a\n    aliases: [mode]\n")
     assert findings(BASE, new) == []

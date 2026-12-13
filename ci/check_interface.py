@@ -16,7 +16,9 @@ A finding is a change that can break a task:
   a choice that is gone; another default;
 - a return key that is gone, or that has another ``type``.
 
-A new module, a new option that is not required, a new choice and a new return key are not findings.
+A new module, a new option that is not required, a new choice and a new return key are not findings. Nor is an
+option with choices that goes from ``type: str`` to ``type: list`` with ``elements: str``: Ansible makes one string a
+list of one item, and no choice holds a comma, so each value that worked before gives the same result.
 
 Each finding needs a ``breaking_changes`` entry in a fragment of ``changelogs/fragments``, or in a release of
 ``changelogs/changelog.yaml`` that is newer than the last release tag. The entry matches a finding when
@@ -169,6 +171,19 @@ def as_list(value: t.Any) -> list[t.Any]:
     return list(value) if isinstance(value, (list, tuple)) else [value]
 
 
+def str_to_list(old_spec: Spec, new_spec: Spec) -> bool:
+    """Return whether an option with choices went from a string to a list of strings, which accepts each old value."""
+    choices = as_list(old_spec.get("choices"))
+    return (
+        old_spec.get("type", "str") == "str"
+        and old_spec.get("elements") is None
+        and new_spec.get("type") == "list"
+        and new_spec.get("elements") == "str"
+        and bool(choices)
+        and not any("," in str(choice) for choice in choices)
+    )
+
+
 def compare_options(module: str, old: Spec, new: Spec, prefix: str = "") -> list[Finding]:
     """Return the findings for the options of one level, and of the levels below it."""
     findings = []
@@ -187,7 +202,7 @@ def compare_options(module: str, old: Spec, new: Spec, prefix: str = "") -> list
                 findings.append(Finding(module, alias, f"alias {alias} of {label} is gone"))
         for key in ("type", "elements"):
             before, after = old_spec.get(key, "str" if key == "type" else None), new_spec.get(key, "str" if key == "type" else None)
-            if before != after:
+            if before != after and not str_to_list(old_spec, new_spec):
                 findings.append(Finding(module, name, f"{label}: {key} was {before}, is {after}"))
         if new_spec.get("required") and not old_spec.get("required"):
             findings.append(Finding(module, name, f"{label} is now required"))
