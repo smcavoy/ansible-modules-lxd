@@ -327,13 +327,13 @@ class InstanceModule:
     # ------------------------------------------------------------------
     # Reads
 
-    def read(self) -> tuple[dict[str, t.Any] | None, str | None]:
-        """Read the instance with its state."""
-        return self.mod.client.get_or_none(self.path, self.mod.query(recursion=1))
+    def read(self, deadline: float | None = None) -> tuple[dict[str, t.Any] | None, str | None]:
+        """Read the instance with its state. O(deadline) is the deadline of a wait, as in LXDClient.request."""
+        return self.mod.client.get_or_none(self.path, self.mod.query(recursion=1), deadline=deadline)
 
-    def read_state(self) -> dict[str, t.Any]:
-        """Read the runtime state of the instance."""
-        state, _etag = self.mod.client.get(api_path("instances", self.name, "state"), self.mod.query())
+    def read_state(self, deadline: float | None = None) -> dict[str, t.Any]:
+        """Read the runtime state of the instance. O(deadline) is the deadline of a wait, as in LXDClient.request."""
+        state, _etag = self.mod.client.get(api_path("instances", self.name, "state"), self.mod.query(), deadline=deadline)
         return state or {}
 
     # ------------------------------------------------------------------
@@ -539,19 +539,22 @@ class InstanceModule:
             if kind == "delay":
                 time.sleep(max(0, cond.get("seconds") or 0))
                 continue
-            while not self.condition_met(kind, cond.get("nic")):
-                if time.monotonic() >= deadline:
+            # Each read of the wait shares its deadline, so a read that starts just before it ends soon after it
+            # (the client's lower bound for one attempt), not one whole timeout later.
+            while not self.condition_met(kind, cond.get("nic"), deadline):
+                left = deadline - time.monotonic()
+                if left <= 0:
                     self.mod.fail(f"instance {self.name} did not reach {kind} in {self.mod.params['wait_timeout']} seconds")
-                time.sleep(2)
+                time.sleep(min(2, left))
 
-    def condition_met(self, kind: str, nic: str | None) -> bool:
-        """Check one wait condition."""
+    def condition_met(self, kind: str, nic: str | None, deadline: float | None = None) -> bool:
+        """Check one wait condition. O(deadline) is the deadline of the wait."""
         try:
-            state = self.read_state()
+            state = self.read_state(deadline)
         except LXDClientError:
             return False
         if kind == "agent":
-            instance, _etag = self.read()
+            instance, _etag = self.read(deadline)
             if (instance or {}).get("type") != "virtual-machine":
                 return True
             processes = state.get("processes")

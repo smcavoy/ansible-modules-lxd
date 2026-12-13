@@ -230,6 +230,15 @@
       register: oi4_change
       ignore_errors: true
       when: oi_has_claim_key
+    - name: "OI4: check mode with a change and a removal of the issuer while an OIDC identity exists"
+      smcavoy.lxd.lxd_server_config:
+        config:
+          oidc.issuer: "{{ item }}"
+      loop: ["{{ oi_issuer }}/other", null]
+      check_mode: true
+      register: oi4_check
+      ignore_errors: true
+      when: oi_has_claim_key
     - name: "OI4: give the issuer the value that it has"
       smcavoy.lxd.lxd_server_config:
         config:
@@ -248,6 +257,9 @@
           - "'cannot be changed while OIDC identities exist' in oi4_change.results[0].msg"
           - "'cannot be changed while OIDC identities exist' in oi4_change.results[1].msg"
           - "'Traceback' not in (oi4_change.results | map(attribute='msg') | join(' '))"
+          - oi4_check.results | map(attribute='failed') | list == [true, true]
+          - "'cannot be changed while OIDC identities exist' in oi4_check.results[0].msg"
+          - "'cannot be changed while OIDC identities exist' in oi4_check.results[1].msg"
           - oi4_same is not changed
           - oi4_server.server.config['oidc.issuer'] == oi_issuer
       when: oi_has_claim_key

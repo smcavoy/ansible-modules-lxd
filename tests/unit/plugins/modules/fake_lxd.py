@@ -65,6 +65,10 @@ def pem_fingerprint(pem: str) -> str:
     return hashlib.sha256(ssl.PEM_cert_to_DER_cert(first + "\n")).hexdigest()
 
 
+# The extension of LXD 6.10.3 that comes with the refusal of an oidc.issuer change while OIDC identities exist.
+OIDC_CLAIM = "oidc_email_verification_claim"
+
+
 class FakeLXD:
     """The state of one fake LXD server."""
 
@@ -223,6 +227,11 @@ class FakeLXD:
             if method in ("PUT", "PATCH") and body is not None:
                 # A key with an empty value goes away.
                 config = dict(self.server_info.get("config") or {}, **(body.get("config") or {}))
+                old_issuer = (self.server_info.get("config") or {}).get("oidc.issuer", "")
+                issuer_moves = config.get("oidc.issuer", "") != old_issuer
+                if issuer_moves and OIDC_CLAIM in self.server_info["api_extensions"] and self.children("/1.0/auth/identities/oidc", None):
+                    # LXD 6.10.3, seen live.
+                    return self.error(400, "OIDC issuer cannot be changed while OIDC identities exist")
                 self.server_info["config"] = {key: value for key, value in config.items() if value != ""}
                 return self.done()
             return self.sync(self.server_info)

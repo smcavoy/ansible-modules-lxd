@@ -67,6 +67,8 @@ options:
   timeout:
     description:
       - Seconds for one request, and for the whole wait on one operation, for example a VM create or a backup.
+      - A request that gets no answer for this many seconds fails, and the module does not send it again. A read whose
+        connection breaks at once gets up to two more tries within this time. A write is never sent twice.
       - The module waits in slices of up to 60 seconds and keeps waiting through short connection breaks.
       - When the time runs out, the task fails and the operation can still run on the server.
       - If not set, the module reads E(LXD_TIMEOUT).
