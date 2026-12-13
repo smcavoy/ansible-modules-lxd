@@ -689,7 +689,11 @@
       smcavoy.lxd.lxd_image:
         fingerprint: "{{ item }}"
         state: absent
-      loop: "{{ (im7_after.images | default([])) | map(attribute='fingerprint') | difference((im7_before.images | default([])) | map(attribute='fingerprint')) }}"
+      loop: "{{ im7_new }}"
+      vars:
+        im7_new: >-
+          {{ (im7_after.images | default([])) | map(attribute='fingerprint')
+          | difference((im7_before.images | default([])) | map(attribute='fingerprint')) }}
       failed_when: false
 
     - name: Remove the alias of IM7

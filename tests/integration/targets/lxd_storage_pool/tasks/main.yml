@@ -301,10 +301,11 @@
       ansible.builtin.set_fact:
         blk_offered: "{{ blk_drivers | intersect(s3_server.json.metadata.environment.storage_supported_drivers | map(attribute='Name') | list) }}"
 
-    - name: "B0: the server offers btrfs, so at least one driver runs the block device cases"
+    - name: "B0: the server offers btrfs and lvm, so the block device cases run for them"
       ansible.builtin.assert:
         that:
           - "'btrfs' in blk_offered"
+          - "'lvm' in blk_offered"
 
     - name: "B0 to B5: a pool on a block device, for each driver"
       ansible.builtin.include_tasks: block_device.yml
