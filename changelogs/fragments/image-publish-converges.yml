@@ -1,5 +1,0 @@
----
-bugfixes:
-  - lxd_image - a publish from an instance whose alias step failed (for example on an alias of another image) could
-    not converge. The next run published again, and LXD refused that with "The image already exists". The module now
-    takes the image that LXD names, and finishes its settings and aliases.
