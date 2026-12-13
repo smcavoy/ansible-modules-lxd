@@ -45,6 +45,9 @@
       ansible.builtin.uri:
         url: "{{ backup_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C1: read the download"
       ansible.builtin.stat:
@@ -139,6 +142,9 @@
       ansible.builtin.uri:
         url: "{{ backup_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C12: delete again"
       smcavoy.lxd.lxd_instance_backup:

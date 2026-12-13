@@ -46,6 +46,9 @@
       ansible.builtin.uri:
         url: "{{ peer_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C2: create the peer"
       smcavoy.lxd.lxd_network_peer:
@@ -173,6 +176,9 @@
       ansible.builtin.uri:
         url: "{{ peer_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C11: read the peer back"
       smcavoy.lxd.lxd_network_peer:

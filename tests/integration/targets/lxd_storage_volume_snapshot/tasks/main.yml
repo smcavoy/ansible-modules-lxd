@@ -57,6 +57,9 @@
       ansible.builtin.uri:
         url: "{{ snap_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C1: check mode predicts a create"
       ansible.builtin.assert:
@@ -101,6 +104,9 @@
       ansible.builtin.uri:
         url: "{{ snap_url }}"
       register: c4_server
+      retries: 3
+      delay: 2
+      until: c4_server is not failed
 
     - name: "C4: the diff shows the expiry, and the server keeps the old value"
       ansible.builtin.assert:
@@ -129,6 +135,9 @@
       ansible.builtin.uri:
         url: "{{ snap_url }}"
       register: vs3_server
+      retries: 3
+      delay: 2
+      until: vs3_server is not failed
 
     - name: "C5 and VS3: the expiry is set, then cleared, and the description stays"
       ansible.builtin.assert:
@@ -170,6 +179,9 @@
       ansible.builtin.uri:
         url: "{{ snap_url }}"
       register: c9_target_server
+      retries: 3
+      delay: 2
+      until: c9_target_server is not failed
 
     - name: "C9: bad input fails with a clear message"
       ansible.builtin.assert:
@@ -221,6 +233,9 @@
         url: "{{ lxd_url }}/1.0/instances/{{ ct }}/files?path=/data/marker"
         return_content: true
       register: vs1_file
+      retries: 3
+      delay: 2
+      until: vs1_file is not failed
 
     - name: "VS1 and VS2: the restore brings back the file, and restored always reports a change"
       ansible.builtin.assert:
@@ -251,6 +266,9 @@
       ansible.builtin.uri:
         url: "{{ snap_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C12: delete again"
       smcavoy.lxd.lxd_storage_volume_snapshot:

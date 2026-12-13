@@ -41,6 +41,9 @@
         url: "{{ lxd_url }}/1.0/networks/{{ net }}?target={{ item }}"
       loop: "{{ lxd_members }}"
       register: n1_server
+      retries: 3
+      delay: 2
+      until: n1_server is not failed
 
     - name: "N1: each member has its own next hop and the global address"
       ansible.builtin.assert:
@@ -75,6 +78,9 @@
         url: "{{ lxd_url }}/1.0/networks/{{ net }}?target={{ item }}"
       loop: "{{ lxd_members }}"
       register: n3_server
+      retries: 3
+      delay: 2
+      until: n3_server is not failed
 
     - name: "N2 and N3: a second run makes no change, and a change reaches only its member"
       ansible.builtin.assert:

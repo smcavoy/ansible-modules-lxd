@@ -98,9 +98,9 @@ change.
 - A release needs a full CI run that passed: the fast checks on GitHub and the full integration run on the LXD
   sandboxes, both green on the exact tree of the commit that gets the tag. A run on an earlier tree does not count:
   after a rebase or any later commit, run both again.
-- Each new `ansible.builtin.uri` read in an integration target gets `retries: 3`, `delay: 2` and
-  `until: <var> is not failed`: a busy test server can reset a connection. An assert must be able to fail: no
-  `when` that can skip it.
+- Each `ansible.builtin.uri` read (GET) in an integration target has `retries: 3`, `delay: 2` and
+  `until: <var> is not failed`: a busy test server can reset a connection, and one reset failed a full run. A `uri`
+  write is never sent twice: it gets no retries. An assert must be able to fail: no `when` that can skip it.
 - Never put a key, a token, a host name or an address of a real server in the repository. Use the names of the CI
   variables and example values (`lxd.example.org`, `192.0.2.10`).
 - ansible-core 2.22 masks secrets on the controller. In a unit test the raw module output holds `invocation` and a

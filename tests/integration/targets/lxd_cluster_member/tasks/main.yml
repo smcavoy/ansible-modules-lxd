@@ -80,6 +80,9 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/cluster/members?recursion=1"
       register: m2b_server
+      retries: 3
+      delay: 2
+      until: m2b_server is not failed
 
     - name: "M2b: the automatic roles of LXD (database-voter on a voter) are no difference"
       ansible.builtin.assert:
@@ -131,6 +134,9 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/cluster/members/{{ member }}"
       register: m5_server
+      retries: 3
+      delay: 2
+      until: m5_server is not failed
 
     - name: "M4 and M5: evacuate, no change on a second evacuate, then restore"
       ansible.builtin.assert:

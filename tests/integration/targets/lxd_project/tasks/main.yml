@@ -32,6 +32,9 @@
       ansible.builtin.uri:
         url: "{{ proj_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
     - name: "C1: nothing exists yet"
       ansible.builtin.assert:
         that:
@@ -76,6 +79,9 @@
       ansible.builtin.uri:
         url: "{{ proj_url }}"
       register: c4_server
+      retries: 3
+      delay: 2
+      until: c4_server is not failed
     - name: "C4: only the option changes, and the server keeps the old value"
       ansible.builtin.assert:
         that:
@@ -93,6 +99,9 @@
       ansible.builtin.uri:
         url: "{{ proj_url }}"
       register: c5_server
+      retries: 3
+      delay: 2
+      until: c5_server is not failed
     - name: "C5: the server has the new value"
       ansible.builtin.assert:
         that:
@@ -198,6 +207,9 @@
       ansible.builtin.uri:
         url: "{{ proj_url }}"
       register: c10_server
+      retries: 3
+      delay: 2
+      until: c10_server is not failed
     - name: "C10: the project still exists"
       ansible.builtin.assert:
         that:
@@ -214,6 +226,9 @@
       ansible.builtin.uri:
         url: "{{ proj_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
     - name: "C11: the project is gone"
       ansible.builtin.assert:
         that:

@@ -40,6 +40,9 @@
       ansible.builtin.uri:
         url: "{{ acl_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C1: check mode predicts a create"
       ansible.builtin.assert:
@@ -119,6 +122,9 @@
       ansible.builtin.uri:
         url: "{{ acl_url }}"
       register: c4_server
+      retries: 3
+      delay: 2
+      until: c4_server is not failed
 
     - name: "C4: the diff shows the change, and the server keeps the old rules"
       ansible.builtin.assert:
@@ -141,6 +147,9 @@
       ansible.builtin.uri:
         url: "{{ acl_url }}"
       register: c5_server
+      retries: 3
+      delay: 2
+      until: c5_server is not failed
 
     - name: "C5: the module adds the rule and keeps the ingress rules"
       ansible.builtin.assert:
@@ -154,6 +163,9 @@
       ansible.builtin.uri:
         url: "{{ acl_url }}"
       register: c6_before
+      retries: 3
+      delay: 2
+      until: c6_before is not failed
 
     # LXD merges only the config on PATCH. It replaces description, ingress, and egress, so the request sends them too.
     - name: "C6: set a key with the API"
@@ -178,6 +190,9 @@
       ansible.builtin.uri:
         url: "{{ acl_url }}"
       register: c6_server
+      retries: 3
+      delay: 2
+      until: c6_server is not failed
 
     - name: "C6: merge keeps keys that other tools set"
       ansible.builtin.assert:
@@ -198,6 +213,9 @@
       ansible.builtin.uri:
         url: "{{ acl_url }}"
       register: c7_server
+      retries: 3
+      delay: 2
+      until: c7_server is not failed
 
     - name: "C7: exact removes unmanaged keys"
       ansible.builtin.assert:
@@ -216,6 +234,9 @@
       ansible.builtin.uri:
         url: "{{ acl_url }}"
       register: c8_server
+      retries: 3
+      delay: 2
+      until: c8_server is not failed
 
     - name: "C8: null removes the key"
       ansible.builtin.assert:
@@ -247,6 +268,9 @@
       ansible.builtin.uri:
         url: "{{ acl_url }}"
       register: a3_server
+      retries: 3
+      delay: 2
+      until: a3_server is not failed
 
     - name: "A3: the server has no ingress rules and keeps the egress rule"
       ansible.builtin.assert:
@@ -270,6 +294,9 @@
       ansible.builtin.uri:
         url: "{{ acl_url }}"
       register: a4_server
+      retries: 3
+      delay: 2
+      until: a4_server is not failed
 
     - name: "A4: LXD stores the lists without spaces, and the second run makes no change"
       ansible.builtin.assert:
@@ -290,6 +317,9 @@
       ansible.builtin.uri:
         url: "{{ acl_url }}"
       register: c10_server
+      retries: 3
+      delay: 2
+      until: c10_server is not failed
 
     - name: "C10: the ACL still exists"
       ansible.builtin.assert:
@@ -307,6 +337,9 @@
       ansible.builtin.uri:
         url: "{{ acl_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C11: the module deletes the ACL"
       ansible.builtin.assert:

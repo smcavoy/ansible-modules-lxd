@@ -40,6 +40,9 @@
         headers:
           Authorization: "Bearer {{ it1_result.token }}"
       register: it1_call
+      retries: 3
+      delay: 2
+      until: it1_call is not failed
       no_log: true
 
     - name: "IT2: run again"
@@ -74,6 +77,9 @@
           Authorization: "Bearer {{ it1_result.token }}"
         status_code: [200, 401, 403]
       register: it3_old
+      retries: 3
+      delay: 2
+      until: it3_old is not failed
       no_log: true
 
     - name: "IT3: call the API with the new token"
@@ -83,6 +89,9 @@
         headers:
           Authorization: "Bearer {{ it3_result.token }}"
       register: it3_new
+      retries: 3
+      delay: 2
+      until: it3_new is not failed
       no_log: true
 
     - name: "IT3: the old token no longer works, and the new one does"
@@ -112,6 +121,9 @@
           Authorization: "Bearer {{ it3_result.token }}"
         status_code: [200, 401, 403]
       register: it4_call
+      retries: 3
+      delay: 2
+      until: it4_call is not failed
       no_log: true
 
     - name: "IT4: the identity is pending again, a second revoke makes no change, and the token fails"

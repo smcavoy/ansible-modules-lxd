@@ -26,6 +26,9 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/images/aliases/{{ lxd_image_ct | urlencode | replace('/', '%2F') }}"
       register: base_alias
+      retries: 3
+      delay: 2
+      until: base_alias is not failed
 
     - name: Create a stopped container to publish a second image
       smcavoy.lxd.lxd_instance:
@@ -48,6 +51,9 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}{{ publish.json.operation }}/wait?timeout=300"
       register: publish_wait
+      retries: 3
+      delay: 2
+      until: publish_wait is not failed
 
     - name: Remember both fingerprints
       ansible.builtin.set_fact:
@@ -65,6 +71,9 @@
       ansible.builtin.uri:
         url: "{{ alias_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C1: check mode predicts a create"
       ansible.builtin.assert:
@@ -118,6 +127,9 @@
       ansible.builtin.uri:
         url: "{{ alias_url }}"
       register: c4_server
+      retries: 3
+      delay: 2
+      until: c4_server is not failed
 
     - name: "C4: the diff shows the move, and the server keeps the old target"
       ansible.builtin.assert:
@@ -137,6 +149,9 @@
       ansible.builtin.uri:
         url: "{{ alias_url }}"
       register: c5_server
+      retries: 3
+      delay: 2
+      until: c5_server is not failed
 
     - name: "C5 and IA1: the alias points to the new image and keeps its description"
       ansible.builtin.assert:
@@ -169,6 +184,9 @@
       ansible.builtin.uri:
         url: "{{ alias_url }}"
       register: c10_server
+      retries: 3
+      delay: 2
+      until: c10_server is not failed
 
     - name: "C10: the alias still exists"
       ansible.builtin.assert:
@@ -189,6 +207,9 @@
         - "{{ alias_url }}"
         - "{{ lxd_url }}/1.0/images/{{ fp_two }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C11 and IA3: the module deletes the alias and keeps the image"
       ansible.builtin.assert:

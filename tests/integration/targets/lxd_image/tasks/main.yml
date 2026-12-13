@@ -49,6 +49,9 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/images?project={{ proj }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C1: check mode predicts a create and uploads nothing"
       ansible.builtin.assert:
@@ -107,6 +110,9 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/images/{{ c2_result.image.fingerprint }}?project={{ proj }}"
       register: c4_server
+      retries: 3
+      delay: 2
+      until: c4_server is not failed
 
     - name: "C4: the diff shows the property, and the server keeps the old value"
       ansible.builtin.assert:
@@ -135,6 +141,9 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/images/{{ c2_result.image.fingerprint }}?project={{ proj }}"
       register: c6_before
+      retries: 3
+      delay: 2
+      until: c6_before is not failed
 
     - name: "C6: add a property with the API"
       ansible.builtin.uri:
@@ -213,6 +222,9 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/images/aliases/up%2Fsecond?project={{ proj }}"
       register: im4_server
+      retries: 3
+      delay: 2
+      until: im4_server is not failed
 
     - name: "IM4: exact removes the extra alias"
       ansible.builtin.assert:
@@ -525,6 +537,9 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/images/{{ c2_result.image.fingerprint }}?project={{ proj }}"
       register: c10_server
+      retries: 3
+      delay: 2
+      until: c10_server is not failed
 
     - name: "C10: the image still exists"
       ansible.builtin.assert:
@@ -544,6 +559,9 @@
       ansible.builtin.uri:
         url: "{{ lxd_url }}/1.0/images/{{ c2_result.image.fingerprint }}?project={{ proj }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C11: the module deletes the image"
       ansible.builtin.assert:

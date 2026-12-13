@@ -42,6 +42,9 @@
         url: "{{ lxd_url }}/1.0/storage-pools/{{ pool }}?target={{ item }}"
       loop: "{{ lxd_members }}"
       register: s5_server
+      retries: 3
+      delay: 2
+      until: s5_server is not failed
 
     - name: "S5: each member has its own source, and the global key is set"
       ansible.builtin.assert:
@@ -81,6 +84,9 @@
         url: "{{ lxd_url }}/1.0/storage-pools/{{ pool }}?target={{ item }}"
       loop: "{{ lxd_members }}"
       register: s7_server
+      retries: 3
+      delay: 2
+      until: s7_server is not failed
 
     - name: "S7: every member has the new global value and keeps its source"
       ansible.builtin.assert:

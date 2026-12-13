@@ -93,6 +93,9 @@
       ansible.builtin.uri:
         url: "{{ lb_url }}"
       register: c1_server
+      retries: 3
+      delay: 2
+      until: c1_server is not failed
 
     - name: "C2: create the load balancer"
       smcavoy.lxd.lxd_network_load_balancer:
@@ -273,6 +276,9 @@
       ansible.builtin.uri:
         url: "{{ lb_url }}"
       register: c11_server
+      retries: 3
+      delay: 2
+      until: c11_server is not failed
 
     - name: "C12: delete again"
       smcavoy.lxd.lxd_network_load_balancer:
