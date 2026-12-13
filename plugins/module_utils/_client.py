@@ -16,7 +16,9 @@ import json
 import os
 import re
 import select
+import socket
 import ssl
+import threading
 import time
 import typing as t
 from urllib.parse import quote, unquote, urlencode, urlsplit
@@ -56,6 +58,8 @@ WAIT_ANSWER_SECONDS = 5
 # each read) is the time that is left, and no attempt starts after the deadline. One exception: an attempt that starts
 # with less time left than MIN_ATTEMPT_SECONDS still gets that long, so that a connect, a TLS handshake and a small
 # answer do not fail on a slow link in the last seconds. So a step can end this long after its deadline, and not later.
+# The DNS lookup of the host and the whole answer of an attempt are under the same time: a server that sends a byte
+# now and then does not keep an attempt going past it. Only a download into a file ends when no byte comes for that long.
 MIN_ATTEMPT_SECONDS = 10
 # Bytes per read or write when a file streams to or from LXD.
 CHUNK_SIZE = 1024 * 1024
@@ -193,6 +197,69 @@ class PinnedHTTPSConnection(http.client.HTTPSConnection):
                 trusted = ", ".join((self.fingerprint, *self.also))
                 raise ssl.SSLCertVerificationError(f"the server certificate has the fingerprint {got}, and the task trusts only {trusted}")
             raise ssl.SSLCertVerificationError(f"the server certificate has the fingerprint {got}, not the server_fingerprint {self.fingerprint}")
+
+
+def _create_connection(address: tuple[str, int], timeout: t.Any = None, source_address: t.Any = None, **kwargs: t.Any) -> socket.socket:
+    """Connect as socket.create_connection does, but with the DNS lookup under the timeout too.
+
+    The lookup runs in a thread, because getaddrinfo has no timeout. A lookup that does not end in time fails the
+    attempt; its thread ends by itself later, and holds nothing. The connect gets the time that is left.
+    """
+    if not isinstance(timeout, (int, float)):
+        return socket.create_connection(address, timeout, source_address, **kwargs)
+    host, port = address
+    end = time.monotonic() + timeout
+    answer: dict[str, t.Any] = {}
+
+    def lookup() -> None:
+        try:
+            answer["infos"] = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except OSError as exc:
+            answer["error"] = exc
+
+    worker = threading.Thread(target=lookup, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise TimeoutError(f"timed out: the DNS lookup of {host} did not end in {timeout:g} s")
+    if "error" in answer:
+        raise answer["error"]
+    error: OSError | None = None
+    for family, kind, proto, _name, sockaddr in answer["infos"]:
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(max(0.001, end - time.monotonic()))
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            error = exc
+            sock.close()
+    raise error or OSError(f"the DNS lookup of {host} gave no address")
+
+
+def _read_body(conn: t.Any, resp: t.Any, end: float) -> bytes:
+    """Read the whole body of O(resp) by O(end) (a time.monotonic() value), one socket read at a time.
+
+    Each read gets the time that is left, so a server that sends a byte now and then cannot keep the attempt going past
+    O(end). A body that ends before its Content-Length fails with IncompleteRead, as resp.read() does.
+    """
+    parts = []
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("timed out: the answer did not arrive in time")
+        if conn.sock is not None:
+            conn.sock.settimeout(left)
+        chunk = resp.read1(CHUNK_SIZE)
+        if not chunk:
+            break
+        parts.append(chunk)
+    missing = getattr(resp, "length", None)
+    if missing:
+        raise http.client.IncompleteRead(b"".join(parts), missing)
+    return b"".join(parts)
 
 
 def _exc_text(exc: BaseException) -> str:
@@ -368,9 +435,14 @@ class LXDClient:
 
     def _https(self, host: str, port: int) -> http.client.HTTPSConnection:
         """Return a new HTTPS connection, pinned when O(server_fingerprint) is set."""
+        conn: http.client.HTTPSConnection
         if self._fingerprint:
-            return PinnedHTTPSConnection(host, port, timeout=self.timeout, context=self._context, fingerprint=self._fingerprint, also=self._also_trusted)
-        return http.client.HTTPSConnection(host, port, timeout=self.timeout, context=self._context)
+            conn = PinnedHTTPSConnection(host, port, timeout=self.timeout, context=self._context, fingerprint=self._fingerprint, also=self._also_trusted)
+        else:
+            conn = http.client.HTTPSConnection(host, port, timeout=self.timeout, context=self._context)
+        # http.client looks the host up with no time limit. This one keeps the lookup under the timeout of the attempt.
+        conn._create_connection = _create_connection  # type: ignore[attr-defined]
+        return conn
 
     def also_trust(self, fingerprint: str) -> None:
         """Trust one more server certificate, by its SHA-256 fingerprint, on the connections that the client opens from now on.
@@ -439,6 +511,7 @@ class LXDClient:
             self._conn = self._new_connection()
             self._proven = False
         conn = self._conn
+        end = time.monotonic() + timeout
         conn.timeout = timeout
         if conn.sock is not None:
             conn.sock.settimeout(timeout)
@@ -486,7 +559,7 @@ class LXDClient:
                 if expected is not None and expected.strip().isdigit() and int(expected) != size:
                     raise http.client.IncompleteRead(b"", int(expected) - size)
             else:
-                body = resp.read()
+                body = _read_body(conn, resp, end)
         except _CONNECTION_ERRORS:
             if resp.status < 400:
                 raise

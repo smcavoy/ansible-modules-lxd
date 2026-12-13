@@ -1,0 +1,6 @@
+---
+bugfixes:
+  - all modules - ``timeout`` held for each socket read only, so a server that sent a byte now and then could keep one
+    request going for as long as it liked, and the DNS lookup of the LXD host had no time limit at all. The lookup and
+    the whole answer of a request are now under ``timeout`` too. A download into a file still ends only when no byte
+    comes for ``timeout`` seconds, so a large file on a slow link is not cut.

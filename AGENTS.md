@@ -16,7 +16,9 @@ change.
   ETag with `If-Match`, operation waits in slices of up to 60 s until `timeout`, streamed files (`download_to`,
   `ChainedReader`). The time rule (`docs/design/specs/README.md`, R2): a step (one request with all its attempts,
   or one wait) ends at its deadline, `timeout` seconds after its start, and at most 10 s later
-  (`MIN_ATTEMPT_SECONDS`). `timeout` is the longest silence of a streamed transfer, not its length. `LXDClientError` has `status`, `operation`, `outcome_unknown` and `detail`.
+  (`MIN_ATTEMPT_SECONDS`). The DNS lookup (`_create_connection`) and the whole answer of an attempt (`_read_body`) are
+  under the same time. `timeout` is the longest silence of a streamed transfer, not its length. `LXDClientError` has
+  `status`, `operation`, `outcome_unknown` and `detail`.
 - `plugins/module_utils/_module.py`: `LXDModule`, the base of every module. Check mode, diff, one second run after
   a 412 or an "already exists" race, client notes as warnings, `http_log` at `-vvvv`.
 - `_resource.py` (plan and diff of plain objects), `_config.py` (config values and merge modes), `_backup.py`,
