@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import base64
 import json
+import queue
 import ssl
-import threading
 import time
 import types
 import typing as t
@@ -409,30 +409,81 @@ def token_for(addresses: list[str]) -> str:
     return base64.b64encode(json.dumps({"server_name": "n2", "fingerprint": CLUSTER_FINGERPRINT, "addresses": addresses, "secret": "s"}).encode()).decode()
 
 
+class AddressClock(Clock):
+    """A fake clock for the race of the token addresses: no thread runs, and no test waits in real time.
+
+    A fetch runs at once when the module starts its thread, and its answer is ready after the delay that the fetch
+    sets: the socket timeout for an address that stalls, none for one that answers or refuses. The wait of the module
+    for an answer moves the clock to the first answer that is ready in its timeout, or to the end of the timeout.
+    """
+
+    def __init__(self):
+        super().__init__()
+        # The client of the module reads the real clock for its deadlines. The fake starts there and moves ahead only
+        # by the waits of the race, which are at most the 2 s of a test.
+        self.now = time.monotonic()
+        self.delay = 0.0
+        self.ready: list[tuple[float, int, t.Any]] = []
+        self.order = 0
+
+    def thread(self, target, args=(), daemon=None):
+        class Started:
+            def start(self):
+                target(*args)
+
+        return Started()
+
+    def queue(self):
+        clock = self
+
+        class Answers:
+            def put(self, item):
+                clock.order += 1
+                clock.ready.append((clock.now + clock.delay, clock.order, item))
+                clock.delay = 0.0
+
+            def get(self, timeout):
+                clock.ready.sort(key=lambda entry: entry[:2])
+                if clock.ready and clock.ready[0][0] <= clock.now + timeout:
+                    at, _order, item = clock.ready.pop(0)
+                    clock.now = max(clock.now, at)
+                    return item
+                clock.now += timeout
+                raise queue.Empty
+
+        return Answers()
+
+
 @pytest.fixture
 def members(lxd, monkeypatch):
-    """A server that can join. The addresses of the token stall, refuse or answer. O(lxd.asked) lists (address, timeout)."""
+    """A server that can join. The addresses of the token stall, refuse or answer. O(lxd.asked) lists (address, timeout).
+
+    O(lxd.clock) is the fake clock of the module: the tests read the time that the address phase took from it.
+    """
     standalone(lxd, monkeypatch)
     lxd.asked = []
-    never = threading.Event()
+    lxd.clock = clock = AddressClock()
 
     def fetch(address, fingerprint, timeout):
         lxd.asked.append((address, timeout))
         if address in (STALLS_1, STALLS_2):
-            # No answer until the socket timeout. The real one, because the addresses do not wait for each other.
-            never.wait(timeout)
+            # No answer until the socket timeout.
+            clock.delay = timeout
             return None
         return "PEM" if address == ANSWERS else None
 
     monkeypatch.setattr(lxd_cluster, "fetch_certificate", fetch)
+    monkeypatch.setattr(lxd_cluster, "time", types.SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep))
+    monkeypatch.setattr(lxd_cluster, "threading", types.SimpleNamespace(Thread=clock.thread))
+    monkeypatch.setattr(lxd_cluster, "queue", types.SimpleNamespace(Queue=clock.queue, Empty=queue.Empty))
     return lxd
 
 
-def join(run, addresses: list[str], timeout: int) -> tuple[dict[str, t.Any], float]:
-    """Run the join with a token of O(addresses). Return the result and the seconds that it took."""
-    start = time.perf_counter()
+def join(run, lxd, addresses: list[str], timeout: int) -> tuple[dict[str, t.Any], float]:
+    """Run the join with a token of O(addresses). Return the result and the seconds of the fake clock that it took."""
+    start = lxd.clock.now
     result = run(lxd_cluster, dict(ARGS, cluster_token=token_for(addresses), timeout=timeout))
-    return result, time.perf_counter() - start
+    return result, lxd.clock.now - start
 
 
 def joined_through(lxd) -> str:
@@ -441,20 +492,20 @@ def joined_through(lxd) -> str:
 
 
 def test_an_address_that_answers_wins_when_the_addresses_before_it_stall(members, run):
-    result, seconds = join(run, [STALLS_1, STALLS_2, ANSWERS], timeout=2)
+    result, seconds = join(run, members, [STALLS_1, STALLS_2, ANSWERS], timeout=2)
     assert result.get("failed") is not True, result
     assert result["changed"] is True
     assert joined_through(members) == ANSWERS
     # Before: 2 s for each address that stalls, so 4 s. Now the third address starts after two thirds of a second.
-    assert seconds < 2, seconds
+    assert seconds == pytest.approx(2 / 3), seconds
 
 
 def test_the_addresses_share_one_deadline_when_all_stall(members, run):
-    result, seconds = join(run, [STALLS_1, STALLS_2, STALLS_1], timeout=1)
+    result, seconds = join(run, members, [STALLS_1, STALLS_2, STALLS_1], timeout=1)
     assert result.get("failed") is True, result
     assert result["msg"] == "no address in cluster_token answers with the certificate of the token"
     # Before: 1 s for each address, so 3 s.
-    assert 1 <= seconds < 2, seconds
+    assert seconds == pytest.approx(1), seconds
     # No address gets more than the time that is left.
     assert [address for address, _timeout in members.asked] == [STALLS_1, STALLS_2, STALLS_1]
     assert all(0 < timeout <= 1 for _address, timeout in members.asked), members.asked
@@ -462,24 +513,25 @@ def test_the_addresses_share_one_deadline_when_all_stall(members, run):
 
 
 def test_the_first_address_is_used_alone_when_it_answers(members, run):
-    result, _seconds = join(run, [ANSWERS, STALLS_1, STALLS_2], timeout=30)
+    result, seconds = join(run, members, [ANSWERS, STALLS_1, STALLS_2], timeout=30)
     assert result["changed"] is True, result
     assert joined_through(members) == ANSWERS
     # As before: no connection to another member.
     assert [address for address, _timeout in members.asked] == [ANSWERS]
-    assert 29 < members.asked[0][1] <= 30
+    assert members.asked[0][1] == pytest.approx(30)
+    assert seconds == 0, seconds
 
 
 def test_the_next_address_is_asked_at_once_when_the_one_before_it_fails(members, run):
-    result, seconds = join(run, [REFUSES, REFUSES, ANSWERS], timeout=30)
+    result, seconds = join(run, members, [REFUSES, REFUSES, ANSWERS], timeout=30)
     assert result["changed"] is True, result
     assert joined_through(members) == ANSWERS
     assert [address for address, _timeout in members.asked] == [REFUSES, REFUSES, ANSWERS]
-    assert seconds < 1, seconds
+    assert seconds == 0, seconds
 
 
 def test_join_fails_at_once_when_every_address_fails(members, run):
-    result, seconds = join(run, [REFUSES, REFUSES], timeout=30)
+    result, seconds = join(run, members, [REFUSES, REFUSES], timeout=30)
     assert result.get("failed") is True, result
     assert result["msg"] == "no address in cluster_token answers with the certificate of the token"
-    assert seconds < 1, seconds
+    assert seconds == 0, seconds
