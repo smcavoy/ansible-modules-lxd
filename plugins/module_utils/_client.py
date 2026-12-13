@@ -79,6 +79,20 @@ def _server_stopping(exc: LXDClientError) -> bool:
     return exc.status in (500, 503) and ("database is closed" in text or "shutting down" in text)
 
 
+def no_entitlements(exc: LXDClientError, entity_type: str) -> bool:
+    """Tell whether LXD refused a request because it has no permission for entities of the type O(entity_type).
+
+    LXD 6.10.2 and 6.10.3 answer a restricted client certificate (an entry of the trust store with C(restricted: true)) in
+    this way for an instance snapshot: for each read, C(PUT), C(PATCH) and C(DELETE) of the snapshot, and for the list of the
+    snapshots. The answer is HTTP 500 with, for example, 'Cannot check permissions for entity type "instance_snapshot" and
+    entitlement "can_view": No entitlements can be granted against entities of type "instance_snapshot"'. The entity types
+    C(instance_backup), C(storage_volume_snapshot) and C(storage_volume_backup) get the same answer. The request never
+    reaches the object, so the answer is the same for an object that does not exist. An identity with permissions from a
+    group, and a certificate that is not restricted, do not get this answer.
+    """
+    return f'No entitlements can be granted against entities of type "{entity_type}"' in (exc.message or "")
+
+
 class ChainedReader:
     """A file-like object that reads byte strings and files one after the other, for a streamed upload."""
 

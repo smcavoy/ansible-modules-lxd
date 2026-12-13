@@ -15,6 +15,7 @@ from ansible_collections.smcavoy.lxd.plugins.module_utils._client import (
     LXDClientError,
     LXDNotFoundError,
     api_path,
+    no_entitlements,
     parse_version,
 )
 
@@ -1322,3 +1323,18 @@ def test_the_get_before_a_write_shares_the_deadline_of_the_step(clock):
     assert server.timeouts == [30]
     assert clock.now - start == 30
     assert [item[0] for item in server.sent] == ["GET"]
+
+
+def test_no_entitlements_finds_the_refusal_for_one_entity_type():
+    # The answers of LXD 6.10.3 to a restricted client certificate: a single snapshot, and the list.
+    cause = 'No entitlements can be granted against entities of type "instance_snapshot"'
+    single = LXDClientError(f'Cannot check permissions for entity type "instance_snapshot" and entitlement "can_view": {cause}', 500)
+    listing = LXDClientError(f'Cannot get a permission checker for entity type "instance_snapshot" and entitlement "can_view": {cause}', 500)
+    assert no_entitlements(single, "instance_snapshot")
+    assert no_entitlements(listing, "instance_snapshot")
+    assert not no_entitlements(single, "instance_backup")
+    # Other refusals of LXD for a restricted client certificate are not this one.
+    assert not no_entitlements(LXDClientError("Certificate is restricted", 403), "instance_snapshot")
+    assert not no_entitlements(LXDClientError("Forbidden", 403), "instance_snapshot")
+    missing = LXDNotFoundError('Failed fetching snapshot "s1" of instance "web" in project "default": InstanceSnapshot not found', 404)
+    assert not no_entitlements(missing, "instance_snapshot")

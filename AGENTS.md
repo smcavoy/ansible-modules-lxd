@@ -246,6 +246,14 @@ Found on 2026-11-28, on LXD 6.10.2.
   server must be able to open a connection to the controller.
 - Names: an image alias accepts `/`, `:`, `@`, `+`, `=` and a space. A profile accepts all but `/`. A project, a
   storage pool and a custom volume accept `:`, `@`, `+` and `=`. A bridge network and an instance accept none.
+- Restricted client certificates (an entry of the trust store with `restricted: true`; seen on 6.10.2 and 6.10.3). LXD
+  has no entitlement for the entity types `instance_snapshot`, `instance_backup`, `storage_volume_snapshot` and
+  `storage_volume_backup`, so it answers each read, `PUT`, `PATCH`, rename and `DELETE` of such an object, and the list
+  of them, with HTTP 500 'No entitlements can be granted against entities of type "..."', also for an object that does
+  not exist. The create (a `POST` to the collection) and a restore pass, because LXD checks them against the parent.
+  `no_entitlements()` in `_client.py` finds that answer. The read of the instance with `recursion=1` holds its snapshots
+  (with `size` -1) for such a certificate; the list of the custom volumes of a pool holds each volume snapshot as a volume
+  named `<volume>/<snapshot>`, without `expires_at`. An identity with permissions from a group does not get the refusal.
 - With an option and its alias in one task, ansible-core 2.19 uses the value of the alias and warns "Both option
   X and its alias Y are set."
 - With ansible-core 2.19, the items of a registered result of a task with `loop` have no `warnings`. Assert on

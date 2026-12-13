@@ -88,6 +88,8 @@ class FakeLXD:
         self.start_checks: dict[str, t.Callable[[dict[str, t.Any]], str | None]] = {}
         # The number of host interface names that the server gave to NICs of started instances.
         self.veths = 0
+        # The restores that the server did: (project, instance, snapshot).
+        self.restores: list[tuple[str, str, str]] = []
         # Instances that do not stop without force, as a hung guest.
         self.stuck: set[str] = set()
         # Files in instances: (project, instance, path) -> {"type", "uid", "gid", "mode", "content"}.
@@ -123,6 +125,10 @@ class FakeLXD:
         self.replicator_errors: dict[str, list[str]] = {}
         # The certificate that the other cluster shows when a public cluster link is made.
         self.link_remote_certificate = ""
+        # The caller is a restricted client certificate: an entry of the trust store with restricted=true. LXD 6.10.2 and
+        # 6.10.3 refuse each read, PUT, PATCH, DELETE and rename of an instance snapshot or a volume snapshot for it, and
+        # the list of the snapshots.
+        self.restricted_certificate = False
         # Auth: the identity of the caller and the permissions that the server lists.
         self.current_identity: dict[str, t.Any] = {"authentication_method": "tls", "type": "Client certificate", "name": "unit", "groups": []}
         self.permissions: list[dict[str, t.Any]] = []
@@ -247,6 +253,20 @@ class FakeLXD:
                 return self.error(400, "Instance must be stopped to be rebuilt")
             inst["rebuilt_from"] = (body or {}).get("source")
             return self.done()
+        if len(parts) in (5, 6) and parts[2] == "instances" and parts[4] == "snapshots" and self.restricted_certificate:
+            denied = self.no_entitlements("instance_snapshot", method, one=len(parts) == 6)
+            if denied is not None:
+                return denied
+        if len(parts) in (8, 9) and parts[2] == "storage-pools" and parts[4] == "volumes" and parts[7] == "snapshots" and self.restricted_certificate:
+            denied = self.no_entitlements("storage_volume_snapshot", method, one=len(parts) == 9)
+            if denied is not None:
+                return denied
+        if len(parts) == 6 and parts[2] == "storage-pools" and parts[4] == "volumes" and method == "GET":
+            return self.list_volumes(path, query, project)
+        if len(parts) == 4 and parts[2] == "instances" and method == "GET" and query.get("recursion") and self.get(path, project) is not None:
+            return self.instance_full(path, project)
+        if len(parts) == 4 and parts[2] == "instances" and method == "PUT" and (body or {}).get("restore"):
+            return self.restore_instance(path, project, body or {})
         if len(parts) == 4 and parts[2] == "instances" and method == "PUT":
             refusal = self.instance_put_refusal(parts[3], self.get(path, project), body or {})
             if refusal:
@@ -681,6 +701,65 @@ class FakeLXD:
     # Instances
 
     ACTIONS = {"start": "Running", "stop": "Stopped", "restart": "Running", "freeze": "Frozen", "unfreeze": "Running"}
+
+    def no_entitlements(self, entity_type: str, method: str, one: bool) -> LXDResponse | None:
+        """Answer a restricted client certificate as LXD 6.10.3 does for an entity type that has no permission, or None.
+
+        LXD checks the create (a POST to the collection) against the parent, so that request passes. Each other request
+        gets HTTP 500, also for an object that does not exist: the list with one text, a single object with another.
+        """
+        if method == "POST" and not one:
+            return None
+        entitlement = {"GET": "can_view", "HEAD": "can_view", "DELETE": "can_delete"}.get(method, "can_edit")
+        start = "Cannot check permissions" if one else "Cannot get a permission checker"
+        cause = f'No entitlements can be granted against entities of type "{entity_type}"'
+        return self.error(500, f'{start} for entity type "{entity_type}" and entitlement "{entitlement}": {cause}')
+
+    def instance_full(self, path: str, project: str | None) -> LXDResponse:
+        """Answer GET /1.0/instances/<name>?recursion=1: the instance with its snapshots.
+
+        As LXD 6.10.3: null when the instance has no snapshot, and each snapshot with the size -1. A restricted client
+        certificate gets the same answer. LXD also adds the backups and the state, which no module reads from here.
+        """
+        inst = self.get(path, project) or {}
+        snapshots = [dict(snapshot, size=-1) for _p, snapshot in self.children(f"{path}/snapshots", project)]
+        return self.sync(dict(inst, snapshots=snapshots or None), headers={"ETag": self.etag(inst)})
+
+    def list_volumes(self, path: str, query: dict[str, str], project: str | None) -> LXDResponse:
+        """Answer GET /1.0/storage-pools/<pool>/volumes/<type>: the volumes of one type with their snapshots.
+
+        As LXD 6.10.3: a snapshot is a volume with the name <volume>/<snapshot> and without expires_at, and LXD checks the
+        permission on the volume, so a restricted client certificate gets the snapshots too. The fake knows one filter:
+        "name eq <value>".
+        """
+        pool = path.split("/")[3]
+        if self.get(f"/1.0/storage-pools/{pool}", project) is None:
+            return self.error(404, "Storage pool not found")
+        extra = {"type": path.rsplit("/", 1)[1], "location": "none", "pool": pool, "project": project or "default", "used_by": []}
+        items: list[tuple[str, dict[str, t.Any]]] = []
+        for volume_path, volume in self.children(path, project):
+            items.append((volume_path, dict(extra, **volume)))
+            for snapshot_path, snapshot in self.children(f"{volume_path}/snapshots", project):
+                entry = {key: value for key, value in snapshot.items() if key != "expires_at"}
+                items.append((snapshot_path, {**extra, **entry, "name": f"{volume['name']}/{snapshot['name']}"}))
+        wanted = query.get("filter")
+        if wanted:
+            field, _eq, value = wanted.partition(" eq ")
+            if field != "name" or not value:
+                return self.error(400, f"Invalid filter: {wanted}")
+            items = [(item_path, obj) for item_path, obj in items if obj["name"] == value]
+        return self.sync([obj if query.get("recursion") else item_path for item_path, obj in items])
+
+    def restore_instance(self, path: str, project: str | None, body: dict[str, t.Any]) -> LXDResponse:
+        """Answer a restore: PUT /1.0/instances/<name> with C(restore). The instance keeps its fields."""
+        if self.get(path, project) is None:
+            return self.error(404, "Instance not found")
+        name = path.rsplit("/", 1)[1]
+        if self.get(f"{path}/snapshots/{body['restore']}", project) is None:
+            # LXD 6.10.3 gives this text as the error of the operation.
+            return self.error(400, f"Snapshot {name}/{body['restore']} does not exist")
+        self.restores.append((project or "default", name, body["restore"]))
+        return self.done()
 
     def instance_put_refusal(self, name: str, inst: dict[str, t.Any] | None, body: dict[str, t.Any]) -> str | None:
         """Return the error text of LXD for a PUT that it refuses in the run state of the instance, or None."""

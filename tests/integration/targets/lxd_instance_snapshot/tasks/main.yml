@@ -1,4 +1,4 @@
-# Goal: lxd_instance_snapshot creates, updates, restores, and deletes snapshots, with check and diff mode.
+# Goal: lxd_instance_snapshot creates, updates, restores, and deletes snapshots, with check and diff mode, also with a restricted client certificate.
 ---
 # Copyright (c) 2026, Sean McAvoy
 # GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
@@ -327,3 +327,6 @@
         name: "{{ vol }}"
         state: absent
       failed_when: false
+
+- name: Run the tests with a restricted client certificate
+  ansible.builtin.include_tasks: restricted.yml
