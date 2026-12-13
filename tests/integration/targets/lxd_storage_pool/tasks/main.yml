@@ -26,9 +26,9 @@
     in_vm: [lxc, exec, "{{ lxd_host_remote }}:{{ lxd_sandbox_name }}", --project, "{{ lxd_host_project }}", --]
     # The sparse files of the loop devices in the sandbox VM: <blk_files>-<driver>-made.img and -other.img.
     blk_files: "/var/tmp/t-{{ lxd_run_id }}-blk"
-    # lvm is not in the list: on a loop device, the create of its thin pool sometimes fails with "Device or resource busy"
-    # (LXD 6.10.2, one create of eight). A unit test covers lvm.
-    blk_drivers: [btrfs, zfs]
+    # lvm runs without a thin pool (lvm.use_thinpool false): on a loop device, the create of a thin pool sometimes fails
+    # with "Device or resource busy" (LXD 6.10.2, one create of eight). A unit test covers lvm with a thin pool.
+    blk_drivers: [btrfs, zfs, lvm]
   block:
     - name: "C1: check mode predicts a create"
       smcavoy.lxd.lxd_storage_pool:

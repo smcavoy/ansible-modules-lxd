@@ -16,16 +16,17 @@
     blk_dev: "{{ b0_loops.results[0].stdout | trim }}"
     blk_other: "{{ b0_loops.results[1].stdout | trim }}"
     blk_pool: "{{ pool }}-{{ blk_driver }}"
+    blk_config: "{{ {'source': b0_loops.results[0].stdout | trim} | combine({'lvm.use_thinpool': 'false'} if blk_driver == 'lvm' else {}) }}"
 
 - name: "B1 {{ blk_driver }}: create a pool on the block device"
   smcavoy.lxd.lxd_storage_pool:
     name: "{{ blk_pool }}"
     driver: "{{ blk_driver }}"
-    config:
-      source: "{{ blk_dev }}"
+    config: "{{ blk_config }}"
   register: b1_result
 
 # What LXD 6.10.2 stores: the ZFS pool name, the LVM volume group name, or the UUID of the Btrfs file system.
+# lvm: the volume group has the name of the pool.
 - name: "B1 {{ blk_driver }}: LXD replaces the source and keeps the device path in volatile.initial_source"
   ansible.builtin.assert:
     that:
@@ -41,8 +42,7 @@
   smcavoy.lxd.lxd_storage_pool:
     name: "{{ blk_pool }}"
     driver: "{{ blk_driver }}"
-    config:
-      source: "{{ blk_dev }}"
+    config: "{{ blk_config }}"
   check_mode: true
   diff: true
   register: b2_check
@@ -51,16 +51,14 @@
   smcavoy.lxd.lxd_storage_pool:
     name: "{{ blk_pool }}"
     driver: "{{ blk_driver }}"
-    config:
-      source: "{{ blk_dev }}"
+    config: "{{ blk_config }}"
   register: b2_result
 
 - name: "B2 {{ blk_driver }}: run B1 again with config_mode exact"
   smcavoy.lxd.lxd_storage_pool:
     name: "{{ blk_pool }}"
     driver: "{{ blk_driver }}"
-    config:
-      source: "{{ blk_dev }}"
+    config: "{{ blk_config }}"
     config_mode: exact
   register: b2_exact
 
