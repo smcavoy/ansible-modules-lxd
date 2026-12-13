@@ -148,18 +148,15 @@
           - in12_again is not changed
           - not in12_again.restarted
 
-    # IN21: the rollback of the restart on a VM. More memory needs a restart; after the stop, LXD refuses the disk,
-    # whose source does not exist. The module starts the VM again with its old configuration.
-    - name: "IN21: more memory and a disk with a missing source, with allow_restart"
+    # IN21: the rollback of the restart on a VM. More memory needs a restart. LXD takes the raw.qemu option on the
+    # stopped VM, and QEMU refuses it at the start. The module takes the change back and starts the VM again.
+    # (A disk with a missing source does not get this far on a VM: LXD refuses it while the VM runs.)
+    - name: "IN21: more memory and a QEMU option that stops the start, with allow_restart"
       smcavoy.lxd.lxd_instance:
         name: "{{ vm }}"
         config:
           limits.memory: 768MiB
-        devices:
-          b-disk:
-            type: disk
-            source: "/t-{{ lxd_run_id }}-no-such-dir"
-            path: /mnt/none
+          raw.qemu: "-t-in21-no-such-option"
         allow_restart: true
         force: true
       register: in21_result
@@ -171,15 +168,14 @@
       retries: 3
       delay: 2
       until: in21_server is not failed
-    - name: "IN21: the error of LXD, and the VM runs again with its old configuration"
+    - name: "IN21: the error of the start, the old configuration is back, and the VM runs"
       ansible.builtin.assert:
         that:
           - in21_result is failed
-          - "'Missing source path' in in21_result.msg"
-          - "'the instance runs with its old configuration' in in21_result.msg"
+          - "'took the change back and started the instance again: the instance runs with its old configuration' in in21_result.msg"
           - in21_server.json.metadata.status == 'Running'
           - in21_server.json.metadata.config['limits.memory'] == '512MiB'
-          - "'b-disk' not in in21_server.json.metadata.devices"
+          - "'raw.qemu' not in in21_server.json.metadata.config"
   always:
     - name: Remove the VM
       smcavoy.lxd.lxd_instance:
