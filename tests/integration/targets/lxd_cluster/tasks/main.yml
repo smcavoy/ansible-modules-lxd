@@ -261,4 +261,5 @@
           - cl3_server.json.metadata | map(attribute='server_name') | sort == lxd_members | sort
           - cl3_server.json.metadata | map(attribute='status') | unique | list == ['Online']
           - cl4_server.json.metadata | map(attribute='server_name') | sort == lxd_members[:2] | sort
-          - cl9_pool.results | map(attribute='json.metadata.config') | map(attribute='source.recover') | list == ['false', 'false']
+          - cl9_pool.results | map(attribute='json.metadata.config') | map('dict2items') | flatten
+            | selectattr('key', 'eq', 'source.recover') | map(attribute='value') | list == ['false', 'false']
