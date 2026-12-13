@@ -1,4 +1,4 @@
-# Goal: lxd_cluster forms a cluster on a standalone server, joins two more servers with tokens, and removes a member, each idempotently.
+# Goal: lxd_cluster forms a cluster on a standalone server, joins two more servers with tokens and a member config, and removes a member, each idempotently.
 ---
 # Copyright (c) 2026, Sean McAvoy
 # GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
@@ -72,6 +72,12 @@
       register: b1_result
       ignore_errors: true
 
+    # CL9: a boolean in join_config goes to LXD as "true" or "false". source.recover is a member key of every pool.
+    - name: "CL9: create a dir pool on the cluster of one member"
+      smcavoy.lxd.lxd_storage_pool:
+        name: "t-{{ lxd_run_id }}-jpool"
+        driver: dir
+
     - name: "CL3: issue join tokens for members 2 and 3"
       smcavoy.lxd.lxd_cluster_join_token:
         name: "{{ item }}"
@@ -123,11 +129,26 @@
         server_name: "{{ item }}"
         server_address: "{{ lxd_member_ips[index + 1] }}:8443"
         cluster_token: "{{ tokens.results[index].token }}"
+        join_config:
+          - entity: storage-pool
+            name: "t-{{ lxd_run_id }}-jpool"
+            key: source.recover
+            value: false
       loop: "{{ lxd_members[1:] }}"
       loop_control:
         index_var: index
       register: cl3_result
       no_log: true
+
+    - name: "CL9: read the pool on each new member"
+      ansible.builtin.uri:
+        url: "{{ lxd_url }}/1.0/storage-pools/t-{{ lxd_run_id }}-jpool?target={{ item }}"
+        status_code: 200
+      loop: "{{ lxd_members[1:] }}"
+      register: cl9_pool
+      retries: 3
+      delay: 2
+      until: cl9_pool is not failed
 
     - name: "CL3: read the members"
       smcavoy.lxd.lxd_cluster_member_info:
@@ -240,3 +261,5 @@
           - cl3_server.json.metadata | map(attribute='server_name') | sort == lxd_members | sort
           - cl3_server.json.metadata | map(attribute='status') | unique | list == ['Online']
           - cl4_server.json.metadata | map(attribute='server_name') | sort == lxd_members[:2] | sort
+          - cl9_pool.results | map(attribute='json.metadata.config') | map('dict2items') | flatten
+            | selectattr('key', 'eq', 'source.recover') | map(attribute='value') | list == ['false', 'false']

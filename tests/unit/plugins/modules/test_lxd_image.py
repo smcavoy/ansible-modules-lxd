@@ -306,6 +306,49 @@ def test_image_from_an_instance_sends_the_source(lxd, run):
     assert post == {"source": {"type": "snapshot", "name": "web/s1"}, "compression_algorithm": "zstd"}
 
 
+def test_publish_converges_after_a_failed_alias(lxd, run, taken):
+    """A publish cannot be found by the fingerprint of files. The next run publishes again, and LXD refuses that with
+    the fingerprint of the image that is there. The module takes that image and finishes the aliases."""
+    # The module makes the aliases in the order of their names, so the alias of the other image fails first, and the
+    # first alias of the task, by which the module finds the image, is not made.
+    args = {"aliases": [{"name": "web"}, {"name": "a-taken"}], "source": {"instance": "c1"}, "properties": {"os": "Alpine"}}
+    result = run(lxd_image, args)
+    assert result.get("failed") is True, result
+    assert f"alias a-taken already points to image {taken}" in result["msg"]
+    publishes = [r for r in lxd.requests if r[0] == "POST" and r[1].split("?")[0] == "/1.0/images" and r[2] and "instance" in str(r[2])]
+    assert len(publishes) == 1
+    assert alias_target(lxd, "web") is None
+
+    # The conflict is still there: the run fails on the alias again, not on the publish.
+    result = run(lxd_image, args)
+    assert result.get("failed") is True, result
+    assert f"alias a-taken already points to image {taken}" in result["msg"]
+
+    lxd.objects.pop(lxd.key("/1.0/images/aliases/a-taken", None))
+    result = run(lxd_image, args)
+    assert result.get("failed") is not True, result
+    assert result["changed"] is True
+    published = result["image"]["fingerprint"]
+    assert alias_target(lxd, "web") == published
+    assert alias_target(lxd, "a-taken") == published
+    assert lxd.get(f"/1.0/images/{published}")["properties"] == {"os": "Alpine"}
+
+    del lxd.requests[:]
+    result = run(lxd_image, args)
+    assert result["changed"] is False, result
+    assert lxd.writes() == []
+
+
+def test_a_publish_error_other_than_an_existing_image_fails(lxd, run, monkeypatch):
+    def refuse(self, project, body, data, headers):
+        return self.failed_operation("Instance is running", project)
+
+    monkeypatch.setattr(type(lxd), "create_image", refuse)
+    result = run(lxd_image, {"aliases": [{"name": "web"}], "source": {"instance": "c1"}})
+    assert result.get("failed") is True, result
+    assert result["msg"].endswith("failed: Instance is running"), result["msg"]
+
+
 @pytest.mark.parametrize(
     ("args", "text"),
     [

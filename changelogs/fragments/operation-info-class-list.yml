@@ -1,0 +1,4 @@
+---
+minor_changes:
+  - lxd_operation_info - ``class`` takes a list of classes, as ``status`` takes a list of statuses. One class as a
+    string works as before.

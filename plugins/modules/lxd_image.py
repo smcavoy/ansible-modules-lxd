@@ -233,6 +233,7 @@ image:
 
 import hashlib
 import os
+import re
 import typing as t
 import uuid
 
@@ -244,6 +245,8 @@ from ansible_collections.smcavoy.lxd.plugins.module_utils._time import format_ti
 if t.TYPE_CHECKING:  # pragma: no cover
     from ansible_collections.smcavoy.lxd.plugins.module_utils._typing import ArgumentSpecMutT
 
+# The error of LXD 6.10 for a publish whose image is in the store already.
+PUBLISHED_EXISTS = re.compile(r"image already exists: ([0-9a-f]{64})", re.IGNORECASE)
 DIFF_FIELDS = ("aliases", "properties", "public", "auto_update", "profiles", "expires_at")
 SOURCE_FORMS = {
     "registry": ("image_registry",),
@@ -386,7 +389,16 @@ class ImageModule:
             body: dict[str, t.Any] = {"source": image_source}
             if params["compression_algorithm"]:
                 body["compression_algorithm"] = params["compression_algorithm"]
-            return self.post_json(body)
+            try:
+                return self.post_json(body)
+            except LXDClientError as exc:
+                # A publish of an instance that did not change gives the same image, and LXD refuses it with the
+                # fingerprint: "The image already exists: <fingerprint>". That is the image of an earlier run that
+                # failed after the publish, for example on an alias. The module takes it, and finishes its settings.
+                found = PUBLISHED_EXISTS.search(exc.message or "")
+                if not found:
+                    raise
+                return found.group(1)
         if form == "project":
             fingerprint = source.get("fingerprint")
             if not fingerprint:

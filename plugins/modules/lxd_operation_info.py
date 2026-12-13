@@ -40,8 +40,10 @@ options:
     elements: str
   class:
     description:
-      - Keep only the operations of this class.
-    type: str
+      - Keep only the operations of one of these classes.
+      - One class as a string works too, as in releases before 0.4.0, which took one class only.
+    type: list
+    elements: str
     choices: ["task", "websocket", "token", "durable"]
   include_children:
     description:
@@ -61,6 +63,14 @@ EXAMPLES = r"""
     class: task
     status:
       - Running
+  register: result
+
+- name: Read the tasks and the tokens of all projects
+  smcavoy.lxd.lxd_operation_info:
+    all_projects: true
+    class:
+      - task
+      - token
   register: result
 """
 
@@ -126,7 +136,7 @@ def get_argument_spec() -> ArgumentSpecMutT:
         "project": {"type": "str"},
         "all_projects": {"type": "bool", "default": False},
         "status": {"type": "list", "elements": "str"},
-        "class": {"type": "str", "choices": ["task", "websocket", "token", "durable"]},
+        "class": {"type": "list", "elements": "str", "choices": ["task", "websocket", "token", "durable"]},
         "include_children": {"type": "bool", "default": False},
     }
 
@@ -152,7 +162,7 @@ def main() -> None:
             wanted = {status.lower() for status in params["status"]}
             operations = [item for item in operations if str(item.get("status") or "").lower() in wanted]
         if params["class"]:
-            operations = [item for item in operations if item.get("class") == params["class"]]
+            operations = [item for item in operations if item.get("class") in params["class"]]
         mod.exit(False, operations=[without_secrets(item) for item in operations])
 
     mod.run(read)

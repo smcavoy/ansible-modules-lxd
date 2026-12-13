@@ -23,6 +23,10 @@
     up_alias: up/alpine
     ct: "t-{{ lxd_run_id }}-imgpub"
     pub_alias: "t-{{ lxd_run_id }}/published"
+    # IM7: a publish whose alias step fails. The alias of another image sorts first, so the module makes it first.
+    ct_l5: "t-{{ lxd_run_id }}-imgl5"
+    l5_alias: "t-{{ lxd_run_id }}/l5"
+    l5_taken: "a-{{ lxd_run_id }}-taken"
     # A project that uses the images of the default project, and a second project with its own image store.
     proj_shared: "t-{{ lxd_run_id }}-imgsh"
     proj_cv: "t-{{ lxd_run_id }}-imgcv"
@@ -292,6 +296,94 @@
           - im3_result.image.aliases | map(attribute='name') | list == [pub_alias]
           - im3_result.image.fingerprint != c2_result.image.fingerprint
           - im3_again is not changed
+
+    # A publish has no file whose fingerprint the module can compute. The run after a failed alias step publishes
+    # again, and LXD refuses that with "The image already exists: <fingerprint>". The module takes that image.
+    - name: "IM7: give the published image of IM3 a second alias, which the next publish also wants"
+      smcavoy.lxd.lxd_image_alias:
+        name: "{{ l5_taken }}"
+        target: "{{ im3_result.image.fingerprint }}"
+
+    # Two containers that never ran publish as the same image, so this one gets a file of its own.
+    - name: "IM7: create a stopped container"
+      smcavoy.lxd.lxd_instance:
+        name: "{{ ct_l5 }}"
+        state: stopped
+        source:
+          image: "{{ lxd_image_ct }}"
+
+    - name: "IM7: give the container a file, so that its image differs from the image of IM3"
+      smcavoy.lxd.lxd_instance_file:
+        instance: "{{ ct_l5 }}"
+        path: /root/im7
+        content: "IM7 {{ lxd_run_id }}\n"
+
+    - name: "IM7: read the images of the default project before the publish"
+      smcavoy.lxd.lxd_image_info:
+      register: im7_before
+
+    - name: "IM7: publish the container; the alias of the IM3 image fails"
+      smcavoy.lxd.lxd_image:
+        aliases: &im7_aliases
+          - name: "{{ l5_alias }}"
+          - name: "{{ l5_taken }}"
+        properties:
+          os: Alpine
+        source:
+          instance: "{{ ct_l5 }}"
+      register: im7_first
+      ignore_errors: true
+
+    - name: "IM7: the same task while the alias still points to the other image"
+      smcavoy.lxd.lxd_image:
+        aliases: *im7_aliases
+        properties:
+          os: Alpine
+        source:
+          instance: "{{ ct_l5 }}"
+      register: im7_conflict
+      ignore_errors: true
+
+    - name: "IM7: free the alias"
+      smcavoy.lxd.lxd_image_alias:
+        name: "{{ l5_taken }}"
+        state: absent
+
+    - name: "IM7: the same task once more"
+      smcavoy.lxd.lxd_image:
+        aliases: *im7_aliases
+        properties:
+          os: Alpine
+        source:
+          instance: "{{ ct_l5 }}"
+      register: im7_result
+
+    - name: "IM7: and again"
+      smcavoy.lxd.lxd_image:
+        aliases: *im7_aliases
+        properties:
+          os: Alpine
+        source:
+          instance: "{{ ct_l5 }}"
+      register: im7_again
+
+    - name: "IM7: read the images of the default project after the publish"
+      smcavoy.lxd.lxd_image_info:
+      register: im7_after
+
+    - name: "IM7: the run after the failed alias step finishes the one published image"
+      ansible.builtin.assert:
+        that:
+          - im7_first is failed
+          - "('alias ' ~ l5_taken ~ ' already points to image ' ~ im3_result.image.fingerprint) in im7_first.msg"
+          - im7_conflict is failed
+          - "('alias ' ~ l5_taken ~ ' already points to image ' ~ im3_result.image.fingerprint) in im7_conflict.msg"
+          - im7_result is changed
+          - im7_result.image.aliases | map(attribute='name') | sort == [l5_taken, l5_alias] | sort
+          - im7_result.image.properties.os == 'Alpine'
+          - im7_result.image.fingerprint != im3_result.image.fingerprint
+          - im7_again is not changed
+          - (im7_after.images | length) == (im7_before.images | length) + 1
 
     # LXD marks an image public only in the default project. A project with features.images=false has no images of
     # its own: LXD uses the default project, so the module must not refuse public there.
@@ -583,10 +675,36 @@
         that:
           - c12_result is not changed
   always:
-    - name: Remove the published image
+    - name: Remove the published images
       smcavoy.lxd.lxd_image:
         aliases:
-          - name: "{{ pub_alias }}"
+          - name: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ pub_alias }}"
+        - "{{ l5_alias }}"
+      failed_when: false
+
+    - name: Remove the IM7 alias and the IM7 image, if the alias step left it without its alias
+      smcavoy.lxd.lxd_image:
+        fingerprint: "{{ item }}"
+        state: absent
+      loop: "{{ im7_new }}"
+      vars:
+        im7_new: >-
+          {{ (im7_after.images | default([])) | map(attribute='fingerprint')
+          | difference((im7_before.images | default([])) | map(attribute='fingerprint')) }}
+      failed_when: false
+
+    - name: Remove the alias of IM7
+      smcavoy.lxd.lxd_image_alias:
+        name: "{{ l5_taken }}"
+        state: absent
+      failed_when: false
+
+    - name: Remove the container of IM7
+      smcavoy.lxd.lxd_instance:
+        name: "{{ ct_l5 }}"
         state: absent
       failed_when: false
 
