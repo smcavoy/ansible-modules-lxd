@@ -74,7 +74,7 @@ notes:
   - When an address of the token answers with a certificate whose fingerprint is not the one of the token, the module fails
     at once and asks no other address, as C(lxd init) does. The error names that address. A mismatch stops the join also
     when an earlier address of the token has not answered yet.
-    An address that does not answer (a refused connection, a timeout, a failed DNS lookup) does not stop the join: the module asks the next address.
+    An address that does not answer (a refused connection, a timeout, a failed DNS lookup) does not stop the join, and the module asks the next address.
   - With O(state=enabled), LXD makes a new cluster certificate, and the server presents it from then on.
     The module reads it on the connection that still trusts the old certificate, and returns it as RV(certificate).
     Later tasks need it as O(server_cert).
