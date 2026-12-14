@@ -403,6 +403,9 @@ def test_check_after_a_join_still_retries_a_connection_that_breaks_at_once(serve
 # All addresses now share one deadline, and an address does not wait for the one before it.
 
 STALLS_1, STALLS_2, REFUSES, ANSWERS = "192.0.2.11:8443", "192.0.2.12:8443", "192.0.2.13:8443", "192.0.2.21:8443"
+# An address that presents another certificate than the one of the token.
+OTHER_CERTIFICATE = "192.0.2.31:8443"
+OTHER_FINGERPRINT = "cd" * 32
 
 
 def token_for(addresses: list[str]) -> str:
@@ -470,6 +473,8 @@ def members(lxd, monkeypatch):
             # No answer until the socket timeout.
             clock.delay = timeout
             return None
+        if address == OTHER_CERTIFICATE:
+            raise lxd_cluster.CertificateMismatch(OTHER_FINGERPRINT)
         return "PEM" if address == ANSWERS else None
 
     monkeypatch.setattr(lxd_cluster, "fetch_certificate", fetch)
@@ -535,3 +540,71 @@ def test_join_fails_at_once_when_every_address_fails(members, run):
     assert result.get("failed") is True, result
     assert result["msg"] == "no address in cluster_token answers with the certificate of the token"
     assert seconds == 0, seconds
+
+
+MISMATCH_MESSAGE = (
+    f"the certificate of cluster member {OTHER_CERTIFICATE} has the fingerprint {OTHER_FINGERPRINT}, not the fingerprint "
+    f"{CLUSTER_FINGERPRINT} of cluster_token. The module stops here, as lxd init does, and tries no other address of the token"
+)
+
+
+def test_join_stops_at_the_first_address_with_another_certificate(members, run):
+    # Before: the module asked the next address and joined through it, as for an address that does not answer.
+    result, seconds = join(run, members, [OTHER_CERTIFICATE, ANSWERS], timeout=30)
+    assert result.get("failed") is True, result
+    assert result["msg"] == MISMATCH_MESSAGE
+    assert [address for address, _timeout in members.asked] == [OTHER_CERTIFICATE]
+    assert members.writes() == []
+    assert seconds == 0, seconds
+
+
+def test_join_stops_at_a_later_address_with_another_certificate(members, run):
+    result, _seconds = join(run, members, [REFUSES, OTHER_CERTIFICATE, ANSWERS], timeout=30)
+    assert result.get("failed") is True, result
+    assert result["msg"] == MISMATCH_MESSAGE
+    assert [address for address, _timeout in members.asked] == [REFUSES, OTHER_CERTIFICATE]
+    assert members.writes() == []
+
+
+def test_join_goes_on_after_a_refused_address(members, run):
+    result, _seconds = join(run, members, [REFUSES, ANSWERS, OTHER_CERTIFICATE], timeout=30)
+    assert result["changed"] is True, result
+    assert joined_through(members) == ANSWERS
+    assert [address for address, _timeout in members.asked] == [REFUSES, ANSWERS]
+
+
+class FakeTLS:
+    """A connection whose TLS handshake presents O(der) as the server certificate."""
+
+    def __init__(self, der: bytes):
+        self.der = der
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def settimeout(self, value):
+        pass
+
+    def wrap_socket(self, raw, server_hostname=None):
+        return self
+
+    def getpeercert(self, binary_form=False):
+        return self.der
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_fetch_certificate_compares_the_fingerprint(monkeypatch, matches):
+    der = b"a certificate"
+    tls = FakeTLS(der)
+    monkeypatch.setattr(lxd_cluster.socket, "create_connection", lambda address, timeout: tls)
+    monkeypatch.setattr(lxd_cluster.ssl, "create_default_context", lambda: tls)
+    got = lxd_cluster.hashlib.sha256(der).hexdigest()
+    if matches:
+        assert lxd_cluster.fetch_certificate("192.0.2.1:8443", got.upper(), 5) == ssl.DER_cert_to_PEM_cert(der)
+    else:
+        with pytest.raises(lxd_cluster.CertificateMismatch) as error:
+            lxd_cluster.fetch_certificate("192.0.2.1:8443", CLUSTER_FINGERPRINT, 5)
+        assert error.value.fingerprint == got

@@ -1,0 +1,5 @@
+---
+breaking_changes:
+  - lxd_cluster - with ``state=joined``, an address of ``cluster_token`` that answers with a certificate whose fingerprint
+    is not the one of the token now stops the join at once, with an error that names that address, as ``lxd init`` does.
+    Before, the module tried the next address of the token. An address that does not answer still leads to the next one.
