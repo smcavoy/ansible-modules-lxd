@@ -71,6 +71,10 @@ notes:
   - With O(state=enabled), LXD needs C(cluster.https_address), or a C(core.https_address) that is not a wildcard. Set it with M(smcavoy.lxd.lxd_server_config).
   - With O(state=joined), the module reads the certificate of the cluster from the addresses in the token.
     It joins only when the SHA-256 fingerprint of that certificate matches the token.
+  - When an address of the token answers with a certificate whose fingerprint is not the one of the token, the module fails
+    at once and asks no other address, as C(lxd init) does. The error names that address. A mismatch stops the join also
+    when an earlier address of the token has not answered yet.
+    An address that does not answer (a refused connection, a timeout, a failed DNS lookup) does not stop the join: the module asks the next address.
   - With O(state=enabled), LXD makes a new cluster certificate, and the server presents it from then on.
     The module reads it on the connection that still trusts the old certificate, and returns it as RV(certificate).
     Later tasks need it as O(server_cert).
@@ -178,10 +182,21 @@ def decode_token(token: str) -> dict[str, t.Any] | None:
     return data
 
 
-def fetch_certificate(address: str, fingerprint: str, timeout: float) -> str | None:
-    """Return the PEM certificate at an address when its SHA-256 fingerprint matches, else None.
+class CertificateMismatch(Exception):
+    """An address of the join token answered with a certificate whose fingerprint is not the one of the token."""
 
-    The connect and the TLS handshake together get O(timeout) seconds.
+    def __init__(self, fingerprint: str, address: str = "") -> None:
+        super().__init__(fingerprint)
+        self.fingerprint = fingerprint
+        self.address = address
+
+
+def fetch_certificate(address: str, fingerprint: str, timeout: float) -> str | None:
+    """Return the PEM certificate at an address when its SHA-256 fingerprint matches.
+
+    Return None when the address gives no certificate (no connection, no handshake). Raise L(CertificateMismatch) with
+    the fingerprint that the address presented when it is not O(fingerprint). The connect and the TLS handshake
+    together get O(timeout) seconds.
     """
     end = time.monotonic() + timeout
     try:
@@ -200,8 +215,11 @@ def fetch_certificate(address: str, fingerprint: str, timeout: float) -> str | N
                 der = tls.getpeercert(binary_form=True)
     except (OSError, ValueError):
         return None
-    if not der or hashlib.sha256(der).hexdigest() != fingerprint.lower():
+    if not der:
         return None
+    got = hashlib.sha256(der).hexdigest()
+    if got != fingerprint.lower():
+        raise CertificateMismatch(got)
     return ssl.DER_cert_to_PEM_cert(der)
 
 
@@ -209,6 +227,8 @@ def find_certificate(addresses: list[str], fingerprint: str, seconds: float) -> 
     """Return the first of O(addresses) that presents the certificate with O(fingerprint), and that certificate as PEM.
 
     Return an empty address and None when no address does so in O(seconds). That is one deadline for all addresses.
+    Raise L(CertificateMismatch) with the address as soon as an address presents another certificate: as C(lxd init)
+    does, the module then tries no other address. It does not wait for the answers of earlier addresses first.
 
     LXD lists the members of the cluster that are online in a join token, in the order of its database, so each
     address leads to the same cluster and presents the same certificate, and any one that answers will do. The
@@ -221,10 +241,15 @@ def find_certificate(addresses: list[str], fingerprint: str, seconds: float) -> 
     started = time.monotonic()
     deadline = started + seconds
     step = min(FETCH_NEXT_SECONDS, seconds / (2 * max(1, len(addresses))))
-    answers: queue.Queue[tuple[int, str | None]] = queue.Queue()
+    answers: queue.Queue[tuple[int, str | CertificateMismatch | None]] = queue.Queue()
 
     def fetch(index: int) -> None:
-        answers.put((index, fetch_certificate(addresses[index], fingerprint, max(0.001, deadline - time.monotonic()))))
+        found: str | CertificateMismatch | None
+        try:
+            found = fetch_certificate(addresses[index], fingerprint, max(0.001, deadline - time.monotonic()))
+        except CertificateMismatch as error:
+            found = error
+        answers.put((index, found))
 
     asked = 0
     open_count = 0
@@ -246,6 +271,8 @@ def find_certificate(addresses: list[str], fingerprint: str, seconds: float) -> 
         except queue.Empty:
             continue
         open_count -= 1
+        if isinstance(pem, CertificateMismatch):
+            raise CertificateMismatch(pem.fingerprint, addresses[index])
         if pem:
             return addresses[index], pem
 
@@ -321,7 +348,14 @@ class ClusterModule:
             # Check mode sends no request, so it does not read the certificate from the token addresses either.
             self.mod.exit(True, before=before, after=after, cluster=dict(current, **after))
         addresses = [str(candidate) for candidate in token["addresses"]]
-        address, pem = find_certificate(addresses, str(token["fingerprint"]), min(self.mod.client.timeout, FETCH_SECONDS))
+        try:
+            address, pem = find_certificate(addresses, str(token["fingerprint"]), min(self.mod.client.timeout, FETCH_SECONDS))
+        except CertificateMismatch as error:
+            self.mod.fail(
+                f"the certificate of cluster member {error.address} has the fingerprint {error.fingerprint}, not the fingerprint "
+                f"{str(token['fingerprint']).lower()} of cluster_token. The module stops here, as lxd init does, and tries no other "
+                "address of the token"
+            )
         if not pem:
             self.mod.fail("no address in cluster_token answers with the certificate of the token")
         body = {
