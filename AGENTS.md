@@ -202,8 +202,9 @@ Found on 2026-11-28, on LXD 6.10.2.
   400 "Images can only be marked public in the default project". Through a project with `features.images=false`
   the request makes the image of the default project public.
 - A join token lists the addresses of the members that are online and not evacuated, in join order. Each presents
-  the same cluster certificate, and `lxd init` uses the first that connects. LXD 6.10.2 accepted a join token whose
-  address list was changed.
+  the same cluster certificate, and `lxd init` uses the first that connects. On a certificate whose fingerprint is
+  not the one of the token, `lxd init` stops and tries no other address; `lxd_cluster` does the same. LXD 6.10.2
+  accepted a join token whose address list was changed.
 - A server that joins a cluster presents the cluster certificate at once, so a wait that reconnects with the old
   pinned certificate fails until its timeout. A member that was removed from a cluster no longer listens on its
   HTTPS port.
